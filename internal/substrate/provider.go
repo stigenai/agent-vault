@@ -308,5 +308,9 @@ func NewGRPCServer(p *Provider, tlsCfg *tls.Config) *grpc.Server {
 	// DEK the server is about to wipe.
 	gs := grpc.NewServer(grpc.Creds(credentials.NewTLS(tlsCfg)), grpc.WaitForHandlers(true))
 	credproviderpb.RegisterCredentialProviderServer(gs, p)
+	// Substrate v1 renamed the service. The messages did not change.
+	v1 := credproviderpb.CredentialProvider_ServiceDesc
+	v1.ServiceName = "substrate.credprovider.v1.CredentialProvider"
+	gs.RegisterService(&v1, p)
 	return gs
 }

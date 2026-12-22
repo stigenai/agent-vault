@@ -338,10 +338,14 @@ func TestMTLSAdmitsOnlyGatewayIdentity(t *testing.T) {
 		defer conn.Close()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_, err = credproviderpb.NewCredentialProviderClient(conn).FetchSecret(ctx, &credproviderpb.FetchSecretRequest{
+		req := &credproviderpb.FetchSecretRequest{
 			Uri: "ate-secret://agent-vault/team-a/GITHUB_TOKEN", ActorSpiffeId: grantedActor,
-		})
-		return err
+		}
+		if _, err := credproviderpb.NewCredentialProviderClient(conn).FetchSecret(ctx, req); err != nil {
+			return err
+		}
+		// The name that Substrate v1 calls.
+		return conn.Invoke(ctx, "/substrate.credprovider.v1.CredentialProvider/FetchSecret", req, &credproviderpb.FetchSecretResponse{})
 	}
 
 	if err := fetch(clientCA.bundle(t, "", DefaultGatewayIdentity, x509.ExtKeyUsageClientAuth)); err != nil {
