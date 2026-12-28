@@ -938,10 +938,10 @@ func NewWithRuntime(addr string, store Store, encKey []byte, notifier *notify.No
 		trustedProxyCIDRs: append([]net.IPNet(nil), opts.TrustedProxies...),
 		tlsConfig:         opts.TLSConfig,
 		authMode:          opts.AuthMode,
-
-		closeFirstRegistration: opts.CloseFirstRegistration,
 		logSink:           requestlog.Nop{},
 		oauthRefresher:    oauth.NewRefresher(),
+
+		closeFirstRegistration: opts.CloseFirstRegistration,
 	}
 	if opts.MetricsEnabled {
 		s.metrics = observability.New()
