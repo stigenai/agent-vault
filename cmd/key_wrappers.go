@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/Infisical/agent-vault/internal/auth"
@@ -64,6 +65,11 @@ func unlockOrSetupWithWrapperSet(cmd *cobra.Command, db store.Store, passwordStd
 	if err == nil {
 		// Once a provider primary exists, provider failure is fatal. Never
 		// downgrade to legacy password/plaintext or recovery automatically.
+		// A crash after a promotion can leave the removed plaintext DEK in the
+		// SQLite WAL.
+		if err := persistence.TruncateWAL(ctx); err != nil {
+			fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v\n", err)
+		}
 		currentWrapper := wrapperForIdentity(wrappers, persistedPrimary.Provider, persistedPrimary.KeyID)
 		if currentWrapper == nil {
 			return nil, fmt.Errorf("persisted primary DEK wrapper %s/%s is not configured", persistedPrimary.Provider, persistedPrimary.KeyID)
@@ -89,6 +95,10 @@ func unlockOrSetupWithWrapperSet(cmd *cobra.Command, db store.Store, passwordStd
 				masterKey.Wipe()
 				return nil, fmt.Errorf("rotate DEK to configured primary wrapper: %w", err)
 			}
+		}
+		if err := addMissingRecoveryWrappings(ctx, persistence, wrappers, masterKey.Key(), binding); err != nil {
+			masterKey.Wipe()
+			return nil, err
 		}
 		return masterKey, nil
 	}
@@ -141,6 +151,30 @@ func setupForProvider(db store.Store, passwordStdin bool, configured runtimeconf
 	}
 	return setupMasterKey(db, nil)
 }
+
+// addMissingRecoveryWrappings stores each configured age wrapper that was added
+// after the first migration. It needs no provider call.
+func addMissingRecoveryWrappings(ctx context.Context, persistence store.KeyWrappingStore, wrappers map[string]keywrap.KeyWrapper, dek []byte, binding keywrap.Binding) error {
+	rows, err := persistence.ListDEKWrappings(ctx, false)
+	if err != nil {
+		return err
+	}
+	for name, wrapper := range wrappers {
+		identity := wrapper.Identity()
+		stored := slices.ContainsFunc(rows, func(row store.DEKWrappingRecord) bool {
+			return row.Provider == identity.Provider && row.KeyID == identity.KeyID
+		})
+		if identity.Provider != ageProvider || stored {
+			continue
+		}
+		if _, err := keywrap.EnsureAdditional(ctx, persistence, wrapper, dek, binding); err != nil {
+			return fmt.Errorf("add DEK wrapping %q: %w", name, err)
+		}
+	}
+	return nil
+}
+
+const ageProvider = "age-x25519"
 
 func wrapperForIdentity(wrappers map[string]keywrap.KeyWrapper, provider, keyID string) keywrap.KeyWrapper {
 	for _, wrapper := range wrappers {

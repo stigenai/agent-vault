@@ -14,6 +14,12 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// Tests replace the prompts to change the database while a command waits.
+var (
+	promptPassword    = auth.PromptPassword
+	promptNewPassword = auth.PromptNewPassword
+)
+
 var masterPasswordCmd = &cobra.Command{
 	Use:   "master-password",
 	Short: "Manage the master password that protects the encryption key",
@@ -62,7 +68,7 @@ var masterPasswordSetCmd = &cobra.Command{
 		defer mk.Wipe()
 
 		// Prompt for the new password.
-		newPw, err := auth.PromptNewPassword(
+		newPw, err := promptNewPassword(
 			"New master password: ",
 			"Confirm master password: ",
 		)
@@ -89,8 +95,8 @@ var masterPasswordSetCmd = &cobra.Command{
 		record.KDFMemory = &params.Memory
 		record.KDFThreads = &params.Threads
 
-		if err := db.UpdateMasterKeyRecord(ctx, record); err != nil {
-			return fmt.Errorf("persisting updated record: %w", err)
+		if err := writePasswordRecord(ctx, db, record); err != nil {
+			return err
 		}
 
 		fmt.Fprintf(cmd.OutOrStdout(), "%s Master password set. The server will require this password on startup.\n", successText("✓"))
@@ -133,7 +139,7 @@ var masterPasswordChangeCmd = &cobra.Command{
 		}
 
 		// Prompt for the current password and unlock.
-		currentPw, err := auth.PromptPassword("Current master password: ")
+		currentPw, err := promptPassword("Current master password: ")
 		if err != nil {
 			return fmt.Errorf("password input: %w", err)
 		}
@@ -147,7 +153,7 @@ var masterPasswordChangeCmd = &cobra.Command{
 		defer mk.Wipe()
 
 		// Prompt for the new password.
-		newPw, err := auth.PromptNewPassword(
+		newPw, err := promptNewPassword(
 			"New master password: ",
 			"Confirm new master password: ",
 		)
@@ -173,8 +179,8 @@ var masterPasswordChangeCmd = &cobra.Command{
 		record.KDFMemory = &params.Memory
 		record.KDFThreads = &params.Threads
 
-		if err := db.UpdateMasterKeyRecord(ctx, record); err != nil {
-			return fmt.Errorf("persisting updated record: %w", err)
+		if err := writePasswordRecord(ctx, db, record); err != nil {
+			return err
 		}
 
 		fmt.Fprintf(cmd.OutOrStdout(), "%s Master password changed. No credentials were re-encrypted.\n", successText("✓"))
@@ -217,7 +223,7 @@ var masterPasswordRemoveCmd = &cobra.Command{
 		}
 
 		// Prompt for the current password and unlock.
-		currentPw, err := auth.PromptPassword("Current master password: ")
+		currentPw, err := promptPassword("Current master password: ")
 		if err != nil {
 			return fmt.Errorf("password input: %w", err)
 		}
@@ -242,8 +248,8 @@ var masterPasswordRemoveCmd = &cobra.Command{
 		record.KDFMemory = nil
 		record.KDFThreads = nil
 
-		if err := db.UpdateMasterKeyRecord(ctx, record); err != nil {
-			return fmt.Errorf("persisting updated record: %w", err)
+		if err := writePasswordRecord(ctx, db, record); err != nil {
+			return err
 		}
 
 		fmt.Fprintf(cmd.OutOrStdout(), "%s Master password removed. The encryption key is now stored in plaintext.\n", successText("✓"))
@@ -267,7 +273,24 @@ func refuseWithProviderPrimary(ctx context.Context, db store.Store) error {
 	if err != nil {
 		return fmt.Errorf("checking for a provider wrapping: %w", err)
 	}
-	return fmt.Errorf("a %s wrapping of the encryption key is primary: master-password commands cannot run; to remove the password copy, use 'agent-vault owner key-recovery retire-password'", primary.Provider)
+	return providerPrimaryError(primary.Provider)
+}
+
+func providerPrimaryError(provider string) error {
+	return fmt.Errorf("a %s wrapping of the encryption key is primary: master-password commands cannot run; to remove the password copy, use 'agent-vault owner key-recovery retire-password'", provider)
+}
+
+// writePasswordRecord checks again in the write transaction, because a provider
+// can become primary while a command waits at its prompt.
+func writePasswordRecord(ctx context.Context, db store.Store, record *store.MasterKeyRecord) error {
+	err := db.UpdateMasterKeyRecordWithoutProvider(ctx, record)
+	if errors.Is(err, store.ErrProviderPrimary) {
+		return providerPrimaryError("provider")
+	}
+	if err != nil {
+		return fmt.Errorf("persisting updated record: %w", err)
+	}
+	return nil
 }
 
 // ensureServerStopped checks that no server process is running.

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -41,6 +42,9 @@ Run this only after a provider wrapping (aws-kms or openbao-transit) is primary.
 The command unwraps the DEK with that provider and verifies it before it removes
 the copy. It never runs automatically.
 
+It refuses if no age-x25519 recovery wrapping is stored, unless you add
+--allow-no-recovery.
+
 After this command you cannot roll back to a setup that unlocks with the master
 password. Old backups still contain the password-wrapped copy: delete them or
 re-encrypt them.`,
@@ -63,7 +67,8 @@ func runRetirePassword(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	removed, err := retirePasswordWrapping(ctx, runtime.db, wrappers, runtime.actor, runtime.spiffeID)
+	allowNoRecovery, _ := cmd.Flags().GetBool("allow-no-recovery")
+	removed, err := retirePasswordWrapping(ctx, runtime.db, wrappers, runtime.actor, runtime.spiffeID, allowNoRecovery)
 	if err != nil {
 		return err
 	}
@@ -76,7 +81,7 @@ func runRetirePassword(cmd *cobra.Command, _ []string) error {
 }
 
 // retirePasswordWrapping reports whether it removed a copy of the DEK.
-func retirePasswordWrapping(ctx context.Context, db store.Store, wrappers map[string]keywrap.KeyWrapper, actor *store.Agent, actorSPIFFEID string) (bool, error) {
+func retirePasswordWrapping(ctx context.Context, db store.Store, wrappers map[string]keywrap.KeyWrapper, actor *store.Agent, actorSPIFFEID string, allowNoRecovery bool) (bool, error) {
 	if actor == nil || actor.Role != "owner" || actor.Status != "active" || actor.SPIFFEID != actorSPIFFEID {
 		return false, errors.New("removal of the password wrapping requires an active SPIFFE instance owner")
 	}
@@ -113,6 +118,15 @@ func retirePasswordWrapping(ctx context.Context, db store.Store, wrappers map[st
 		return false, errors.New("the primary wrapping does not hold the DEK of this instance: nothing was removed")
 	}
 	verified.Wipe()
+	if !allowNoRecovery && !passwordWrappingRemoved(record) {
+		rows, err := persistence.ListDEKWrappings(ctx, false)
+		if err != nil {
+			return false, err
+		}
+		if !slices.ContainsFunc(rows, func(row store.DEKWrappingRecord) bool { return row.Provider == ageProvider }) {
+			return false, fmt.Errorf("nothing was removed: no age-x25519 recovery wrapping is stored, so a lost %s key would make all values unreadable. The safe option is to add an age-x25519 wrapper to encryption.wrappers, start the server one time, and run this command again. To continue without it, add --allow-no-recovery", primary.Provider)
+		}
+	}
 	removed, err := persistence.RemovePasswordDEKWrapping(ctx, primary.ID, store.KeyRecoveryEvent{
 		ActorID: actor.ID, ActorSPIFFEID: actorSPIFFEID,
 	})
@@ -395,6 +409,7 @@ func init() {
 	_ = keyRecoveryRunCmd.MarkFlagRequired("identity-file")
 	keyRecoveryRetirePasswordCmd.Flags().String("config", "", "path to the active server TOML")
 	keyRecoveryRetirePasswordCmd.Flags().Bool("confirm-retire", false, "confirm removal of the password wrapping; rollback to password unlock is then not possible")
+	keyRecoveryRetirePasswordCmd.Flags().Bool("allow-no-recovery", false, "remove the copy also when no age-x25519 recovery wrapping is stored")
 	keyRecoveryHistoryCmd.Flags().String("config", "", "path to the active server TOML")
 	keyRecoveryHistoryCmd.Flags().Int("limit", 50, "maximum events to show (1-200)")
 	keyRecoveryCmd.AddCommand(keyRecoveryRunCmd, keyRecoveryRetirePasswordCmd, keyRecoveryHistoryCmd)

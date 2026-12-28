@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -554,5 +555,47 @@ func TestPostgresHARemovePasswordDEKWrapping(t *testing.T) {
 	}
 	if err := s.ScrubDeletedData(ctx); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A password update that runs beside a promotion must wait for it and refuse.
+func TestPostgresHAPasswordUpdateWaitsForPromotion(t *testing.T) {
+	ctx := context.Background()
+	database := newPostgresHATestDatabase(t)
+	s := database.openReplicas(t, 1)[0]
+	t.Cleanup(func() { closePostgresHAStores([]*SQLStore{s}) })
+	record := &MasterKeyRecord{Sentinel: []byte("s"), SentinelNonce: []byte("n"), DEKCiphertext: []byte("old")}
+	if err := s.SetMasterKeyRecord(ctx, record); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateMasterKeyRecordWithoutProvider(ctx, record); err != nil {
+		t.Fatal(err)
+	}
+	wrapping := &DEKWrappingRecord{Provider: "test-kms", KeyID: "k", WrappedDEK: []byte("w"),
+		Status: DEKWrappingActive, VerifiedAt: time.Now().UTC()}
+	if err := s.InsertDEKWrapping(ctx, wrapping); err != nil {
+		t.Fatal(err)
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := s.promoteDEKWrappingTx(ctx, tx, wrapping.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() { result <- s.UpdateMasterKeyRecordWithoutProvider(ctx, record) }()
+	select {
+	case err := <-result:
+		t.Fatalf("the update did not wait for the promotion: %v", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; !errors.Is(err, ErrProviderPrimary) {
+		t.Fatalf("err = %v", err)
 	}
 }

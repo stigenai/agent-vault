@@ -205,7 +205,7 @@ func TestRetirePasswordWrapping(t *testing.T) {
 		t.Fatal("test is not valid: the password-wrapped DEK is not in the files before removal")
 	}
 
-	removed, err := retirePasswordWrapping(ctx, db, wrappers, actor, testOwnerSPIFFEID)
+	removed, err := retirePasswordWrapping(ctx, db, wrappers, actor, testOwnerSPIFFEID, true)
 	if err != nil || !removed {
 		t.Fatalf("removed = %v, %v", removed, err)
 	}
@@ -224,7 +224,7 @@ func TestRetirePasswordWrapping(t *testing.T) {
 	if !strings.Contains(stderr.String(), "The password has no effect") {
 		t.Fatalf("stderr = %q", stderr.String())
 	}
-	removed, err = retirePasswordWrapping(ctx, db, wrappers, actor, testOwnerSPIFFEID)
+	removed, err = retirePasswordWrapping(ctx, db, wrappers, actor, testOwnerSPIFFEID, true)
 	if err != nil || removed {
 		t.Fatalf("second run = %v, %v", removed, err)
 	}
@@ -287,7 +287,7 @@ func TestRetirePasswordWrappingRefuses(t *testing.T) {
 			wrapper := &hookWrapper{opaqueWrapper: *newOpaqueWrapper()}
 			wrappers := map[string]keywrap.KeyWrapper{"kms": wrapper}
 			tc.setup(t, fixture{db: db, actor: actor, wrapper: wrapper, wrappers: wrappers})
-			removed, err := retirePasswordWrapping(ctx, db, wrappers, actor, testOwnerSPIFFEID)
+			removed, err := retirePasswordWrapping(ctx, db, wrappers, actor, testOwnerSPIFFEID, true)
 			if removed || err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("removed = %v, err = %v", removed, err)
 			}
@@ -421,7 +421,7 @@ func TestRetirePasswordWrappingRemovesPlaintextCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	removed, err := retirePasswordWrapping(ctx, db, wrappers, actor, testOwnerSPIFFEID)
+	removed, err := retirePasswordWrapping(ctx, db, wrappers, actor, testOwnerSPIFFEID, true)
 	if err != nil || !removed {
 		t.Fatalf("removed = %v, %v", removed, err)
 	}

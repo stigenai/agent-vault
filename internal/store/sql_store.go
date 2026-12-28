@@ -2174,6 +2174,52 @@ func (s *SQLStore) UpdateMasterKeyRecord(ctx context.Context, record *MasterKeyR
 	return nil
 }
 
+// ErrProviderPrimary means that a provider wrapping is primary, so no password
+// or plaintext copy of the DEK may be written.
+var ErrProviderPrimary = errors.New("a provider wrapping of the encryption key is primary")
+
+// UpdateMasterKeyRecordWithoutProvider updates the record only if no provider
+// wrapping is primary. The check and the write are one transaction that locks
+// the master_key row, as a promotion does.
+func (s *SQLStore) UpdateMasterKeyRecordWithoutProvider(ctx context.Context, record *MasterKeyRecord) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("beginning master key update: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	// A write takes the lock first, in SQLite also. The reads that follow are
+	// then current.
+	if _, err := tx.ExecContext(ctx, `UPDATE master_key SET id = id WHERE id = 1`); err != nil {
+		return fmt.Errorf("locking master key: %w", err)
+	}
+	var primaries int
+	if err := tx.QueryRowContext(ctx, s.dialect.Rebind(
+		`SELECT COUNT(*) FROM dek_wrappings WHERE master_key_id = 1 AND status = ?`), DEKWrappingPrimary).Scan(&primaries); err != nil {
+		return fmt.Errorf("checking for a provider wrapping: %w", err)
+	}
+	if primaries > 0 {
+		return ErrProviderPrimary
+	}
+	res, err := tx.ExecContext(ctx, s.dialect.Rebind(`UPDATE master_key SET
+		sentinel = ?, sentinel_nonce = ?,
+		dek_ciphertext = ?, dek_nonce = ?, dek_plaintext = ?,
+		salt = ?, kdf_time = ?, kdf_memory = ?, kdf_threads = ?
+		WHERE id = 1`),
+		record.Sentinel, record.SentinelNonce,
+		record.DEKCiphertext, record.DEKNonce, record.DEKPlaintext,
+		record.Salt, record.KDFTime, record.KDFMemory, record.KDFThreads)
+	if err != nil {
+		return fmt.Errorf("updating master key record: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("committing master key update: %w", err)
+	}
+	return nil
+}
+
 func (s *SQLStore) InsertDEKWrapping(ctx context.Context, record *DEKWrappingRecord) error {
 	if record == nil || record.Provider == "" || record.KeyID == "" || len(record.WrappedDEK) == 0 {
 		return fmt.Errorf("invalid DEK wrapping record")
@@ -2278,21 +2324,49 @@ func (s *SQLStore) scrubAfterKeyRemoval(ctx context.Context, removed bool) {
 	}
 }
 
+// vacuumStatement is a variable so that a test can make the rebuild fail.
+var vacuumStatement = `VACUUM`
+
 // ScrubDeletedData removes the bytes of deleted values from the SQLite database
-// file and WAL file. It does nothing for PostgreSQL.
+// file and WAL file. It does nothing for PostgreSQL. The WAL truncation also
+// runs when the rebuild fails.
 func (s *SQLStore) ScrubDeletedData(ctx context.Context) error {
 	if s.dialect.Name() != "sqlite" {
 		return nil
 	}
-	if _, err := s.db.ExecContext(ctx, `VACUUM`); err != nil {
+	return errors.Join(s.vacuum(ctx), s.TruncateWAL(ctx))
+}
+
+// vacuum rebuilds the database. It keeps the temporary copy in memory, because a
+// container with a read-only root file system has no temporary directory.
+func (s *SQLStore) vacuum(ctx context.Context) error {
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
 		return fmt.Errorf("vacuuming database: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.ExecContext(ctx, `PRAGMA temp_store = MEMORY`); err != nil {
+		return fmt.Errorf("vacuuming database: %w", err)
+	}
+	defer func() { _, _ = conn.ExecContext(ctx, `PRAGMA temp_store = DEFAULT`) }()
+	if _, err := conn.ExecContext(ctx, vacuumStatement); err != nil {
+		return fmt.Errorf("vacuuming database (old free pages can still hold the bytes; it needs free disk space and memory of about the database size): %w", err)
+	}
+	return nil
+}
+
+// TruncateWAL moves the SQLite WAL into the database file and empties the WAL.
+// It does nothing for PostgreSQL.
+func (s *SQLStore) TruncateWAL(ctx context.Context) error {
+	if s.dialect.Name() != "sqlite" {
+		return nil
 	}
 	var busy, logFrames, checkpointed int
 	if err := s.db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &logFrames, &checkpointed); err != nil {
 		return fmt.Errorf("truncating WAL: %w", err)
 	}
 	if busy != 0 {
-		return errors.New("truncating WAL: another process is using the database")
+		return errors.New("truncating WAL: another process is using the database; stop the server")
 	}
 	return nil
 }
