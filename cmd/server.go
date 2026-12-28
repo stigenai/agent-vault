@@ -183,7 +183,7 @@ var serverCmd = &cobra.Command{
 		}
 		initialized := ownerCount > 0
 
-		if !initialized && interactive && cfg.Auth.Mode != "spiffe" {
+		if !initialized && interactive && cfg.Auth.Mode != "spiffe" && cfg.Fleet.ApplyOnStart == "" {
 			if err := promptOwnerSetup(cmd, db, nil); err != nil {
 				masterKey.Wipe()
 				return err
@@ -217,6 +217,10 @@ var serverCmd = &cobra.Command{
 		shutdownLogs := attachLogSink(srv, db, logger, cfg.Logs)
 		defer shutdownLogs()
 		if err := attachServerExtensions(srv, cfg, masterKey.Key(), db, logger, proxyTLS, identitySource); err != nil {
+			return err
+		}
+		// No listener is open before this load is complete.
+		if err := applyFleetOnStart(context.Background(), srv, cfg.Fleet.ApplyOnStart); err != nil {
 			return err
 		}
 		if cfg.Telemetry.Enabled {
@@ -775,6 +779,9 @@ func runDetachedChild(cfg runtimeconfig.Runtime, addr string, logger *slog.Logge
 	}
 	if cfg.Telemetry.Enabled {
 		captureServerStart(cfg.Server.ProxyPort, db.DialectName())
+	}
+	if err := applyFleetOnStart(context.Background(), srv, cfg.Fleet.ApplyOnStart); err != nil {
+		return err
 	}
 	return srv.Start()
 }

@@ -1451,6 +1451,21 @@ func (s *SQLStore) CountUsers(ctx context.Context) (int, error) {
 // RegisterFirstUser atomically checks that no users exist and creates the
 // first user as an active owner. Returns ErrNotFirstUser if users already exist.
 func (s *SQLStore) RegisterFirstUser(ctx context.Context, email string, passwordHash, passwordSalt []byte, defaultVaultID string, kdfTime uint32, kdfMemory uint32, kdfThreads uint8) (*User, error) {
+	return s.registerFirstUser(ctx, false, email, passwordHash, passwordSalt, defaultVaultID, kdfTime, kdfMemory, kdfThreads)
+}
+
+// ErrSuppliedInstance means that a fleet file supplies the instance, so a
+// person with no login must not become its first owner.
+var ErrSuppliedInstance = errors.New("the instance has managed resources and no user")
+
+// RegisterFirstUserUnmanaged is RegisterFirstUser for a caller with no login.
+// It returns ErrSuppliedInstance if a managed resource exists. The check and
+// the new user are one transaction.
+func (s *SQLStore) RegisterFirstUserUnmanaged(ctx context.Context, email string, passwordHash, passwordSalt []byte, defaultVaultID string, kdfTime uint32, kdfMemory uint32, kdfThreads uint8) (*User, error) {
+	return s.registerFirstUser(ctx, true, email, passwordHash, passwordSalt, defaultVaultID, kdfTime, kdfMemory, kdfThreads)
+}
+
+func (s *SQLStore) registerFirstUser(ctx context.Context, unmanagedOnly bool, email string, passwordHash, passwordSalt []byte, defaultVaultID string, kdfTime uint32, kdfMemory uint32, kdfThreads uint8) (*User, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
 		return nil, fmt.Errorf("begin tx: %w", err)
@@ -1463,6 +1478,15 @@ func (s *SQLStore) RegisterFirstUser(ctx context.Context, email string, password
 	}
 	if count > 0 {
 		return nil, ErrNotFirstUser
+	}
+	if unmanagedOnly {
+		var managed int
+		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM managed_resources").Scan(&managed); err != nil {
+			return nil, fmt.Errorf("counting managed resources: %w", err)
+		}
+		if managed > 0 {
+			return nil, ErrSuppliedInstance
+		}
 	}
 
 	id := newUUID()

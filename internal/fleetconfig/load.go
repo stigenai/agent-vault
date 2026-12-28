@@ -109,16 +109,34 @@ func LoadFiles(paths []string, options LoadOptions) (*Manifest, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read fleet manifest %s: %w", path, err)
 		}
-		var document rawManifest
-		decoder := toml.NewDecoder(bytes.NewReader(data))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&document); err != nil {
-			return nil, sanitizedDecodeError(path, err)
+		document, err := decodeManifest(path, data)
+		if err != nil {
+			return nil, err
 		}
 		raw = append(raw, document)
 	}
 
 	return normalizeAndValidate(raw, options)
+}
+
+// Load is LoadFiles for one manifest that the caller read. The path is only
+// for error messages.
+func Load(path string, data []byte, options LoadOptions) (*Manifest, error) {
+	document, err := decodeManifest(path, data)
+	if err != nil {
+		return nil, err
+	}
+	return normalizeAndValidate([]rawManifest{document}, options)
+}
+
+func decodeManifest(path string, data []byte) (rawManifest, error) {
+	var document rawManifest
+	decoder := toml.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&document); err != nil {
+		return document, sanitizedDecodeError(path, err)
+	}
+	return document, nil
 }
 
 func sanitizedDecodeError(path string, err error) error {

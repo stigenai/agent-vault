@@ -110,6 +110,9 @@ type Server struct {
 	telemetry        *telemetry.Telemetry
 	metrics          *observability.Registry
 	metricsIdentity  *workloadidentity.Source
+
+	// closeFirstRegistration: see RuntimeOptions.
+	closeFirstRegistration bool
 }
 
 type readinessCheck struct {
@@ -367,7 +370,7 @@ type Store interface {
 	UpdateUserPassword(ctx context.Context, userID string, passwordHash, passwordSalt []byte, kdfTime uint32, kdfMemory uint32, kdfThreads uint8) error
 	DeleteUser(ctx context.Context, userID string) error
 	CountUsers(ctx context.Context) (int, error)
-	RegisterFirstUser(ctx context.Context, email string, passwordHash, passwordSalt []byte, defaultVaultID string, kdfTime uint32, kdfMemory uint32, kdfThreads uint8) (*store.User, error)
+	RegisterFirstUserUnmanaged(ctx context.Context, email string, passwordHash, passwordSalt []byte, defaultVaultID string, kdfTime uint32, kdfMemory uint32, kdfThreads uint8) (*store.User, error)
 	CreateUserSession(ctx context.Context, p store.CreateUserSessionParams) (*store.Session, error)
 	CreateScopedSession(ctx context.Context, p store.CreateScopedSessionParams) (*store.Session, error)
 	GetSession(ctx context.Context, id string) (*store.Session, error)
@@ -880,6 +883,10 @@ type RuntimeOptions struct {
 	TLSConfig      *tls.Config
 	AuthMode       string
 	MetricsEnabled bool
+	// CloseFirstRegistration refuses the registration of the first owner over
+	// HTTP. The server sets it when it loads a fleet file at start, because an
+	// anonymous person must not get the owner role and read the loaded values.
+	CloseFirstRegistration bool
 }
 
 func New(addr string, store Store, encKey []byte, notifier *notify.Notifier, initialized bool, baseURL string, logger *slog.Logger) *Server {
@@ -933,6 +940,8 @@ func NewWithRuntime(addr string, store Store, encKey []byte, notifier *notify.No
 		authMode:          opts.AuthMode,
 		logSink:           requestlog.Nop{},
 		oauthRefresher:    oauth.NewRefresher(),
+
+		closeFirstRegistration: opts.CloseFirstRegistration,
 	}
 	if opts.MetricsEnabled {
 		s.metrics = observability.New()

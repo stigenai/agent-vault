@@ -118,6 +118,7 @@ All durations use Go duration syntax such as `5m`, `24h`, or `168h`. Bare IP add
 | `rate_limit.locked` | `false` | `AGENT_VAULT_RATELIMIT_LOCK` |
 | `telemetry.enabled` | `true` | `AGENT_VAULT_TELEMETRY` / `--telemetry` |
 | `telemetry.metrics_enabled` | `false` | `AGENT_VAULT_METRICS_ENABLED` |
+| `fleet.apply_on_start` | empty (disabled) | `AGENT_VAULT_FLEET_APPLY_ON_START`; local path of one fleet TOML file |
 
 Legacy `AGENT_VAULT_RATELIMIT_<TIER>_<KNOB>` variables remain supported for per-tier overrides. They are applied once during startup on top of `rate_limit.profile`; `rate_limit.locked = true` prevents instance-setting overrides.
 
@@ -126,6 +127,14 @@ Legacy `AGENT_VAULT_RATELIMIT_<TIER>_<KNOB>` variables remain supported for per-
 When `encryption.wrappers` is non-empty, `primary_wrapper` is required and must select AWS KMS or OpenBao Transit. AWS wrappers configure `aws_kms.key_arn` and `aws_kms.region`. OpenBao wrappers configure `openbao.address`, `mount`, `key_name`, `auth_mount`, and `role`; their provider access uses the server's rotating SPIFFE X.509-SVID. An `age-x25519` wrapper contains only `age.recipient` and can never be the primary.
 
 Startup uses only the persisted provider primary and fails closed when it is unavailable. Changing `primary_wrapper` performs verified add-before-retire rotation when both old and new wrappers remain in TOML. The age private identity is never accepted in runtime configuration. A start also stores an `age-x25519` wrapper that you add later. When a start stores or changes a wrapper, it writes a log line and an audit event with the actor `server-start`, which `key-recovery history` shows. The first start of a new database with a provider wrapper refuses a master password. A change from a master password keeps the password-wrapped copy of the DEK until an owner [removes it](/self-hosting/key-recovery#remove-the-password-wrapping). See [Encryption key recovery](/self-hosting/key-recovery) for the explicit, owner-authorized recovery procedure.
+
+Consider an empty database, no master password and no terminal. In that case the server makes the data key with no question. It stores only the wrapping of `primary_wrapper`, and writes no key before the provider wraps and unwraps it. If the provider is not available, the start fails. An empty password variable, or an empty line with `--password-stdin`, is no password. In these two cases, the server makes the key with the provider also on a terminal.
+
+The server makes this key only if no encrypted value exists. It examines the database and, with SQLite, the CA key in `~/.agent-vault/ca`. If the key rows are lost and encrypted values exist, the start fails. Restore the rows of `master_key` and `dek_wrappings` from a backup. Do not delete the encrypted values.
+
+With SQLite, a CA key file of an earlier instance also stops the start. The error names the file. If the instance is new, move the CA directory away and start again.
+
+If a configured wrapper has no stored key, each start writes a warning. That wrapper cannot unlock the instance.
 
 ### External secret providers
 
@@ -291,6 +300,52 @@ client_ca_file = "/run/podidentity.podcert.ate.dev/trust-bundle.pem"
 ```
 
 The listener requires TLS 1.3 mTLS: the caller's certificate must chain to `client_ca_file` and carry `gateway_identity` as a URI SAN; both PEM files are re-read per handshake so projected certificates rotate without a restart. Credential URIs take the form `ate-secret://agent-vault/<vault>/<credential-key>`. A request is served only when `actor_spiffe_id` is in `actor_trust_domain` and equals the SPIFFE ID of an active agent that holds any role on `<vault>`, or, when no agent has that exact ID, matches an active agent registered as `spiffe://<domain>/actor/<atespace>/*` (the actor's ID with its last segment replaced by `*`) that holds the role (an exact agent without a grant is denied, not retried against the wildcard); otherwise it returns `PermissionDenied` (403 at the gateway, also for unknown vaults). A missing key returns `NotFound` (403); store outages return `Unavailable` (retryable 503). Static and already-connected OAuth credentials are served; OAuth refresh and dynamic leases are not. `mode = "reference"` credentials (see [External secret providers](#external-secret-providers)) are served from the same refreshed, encrypted cache as the proxy path, and return `Unavailable` (retryable 503) when the cache was never filled or is older than `max_staleness`. Point the gateway at it with `--credential-provider-name ate-secret://agent-vault --credential-provider-address <service>.<namespace>.svc:50051`.
+
+### Fleet load at server start
+
+The server can apply one [fleet file](https://docs.agent-vault.dev/reference/cli) before it opens its listeners. No login is necessary. The load is disabled unless you set the path:
+
+```toml
+[fleet]
+apply_on_start = "/etc/agent-vault/fleet.toml"
+```
+
+The load has the same meaning as `agent-vault config apply --yes`: it does not adopt and it does not prune. Resources that are not in the file stay.
+
+- The HTTP API, the transparent proxy and the Substrate provider do not accept connections until the load is complete. A startup probe must allow for this time.
+- If the load fails, the server stops with a non-zero exit status, as for a configuration error. The log names the entry and the cause.
+- On PostgreSQL, replicas that start together apply the file one at a time.
+- Provider imports and references use the `secret_providers` of this configuration. `env://` and `file://` imports are read from the server host. `stdin://` imports are refused.
+- The load does not create a user, a session or a token. The audit log uses the actor `system:fleet-apply-on-start`.
+- The load does not give the instance role `owner`, and it does not change an agent that has that role. An owner must do that with `config apply`.
+- A resource that exists and has no manager blocks the load. This includes the built-in `default` vault. Do not put such a resource in the file, or adopt it first with `agent-vault config apply --adopt`.
+- The file must be a regular file of 1 MiB or less. A symbolic link to such a file is permitted.
+- With `server.detach`, the parent process waits 3 seconds for the server. If the load takes longer, the parent reports that the server did not respond, although the server can still start.
+- With this setting, the server does not ask for an owner account on a terminal.
+- With this setting, `POST /v1/auth/register` refuses the first account in each `auth.mode`. An anonymous person must not get the owner role and read the loaded values.
+
+### The first owner
+
+You can make the first owner of an instance that loads a fleet file in these ways only:
+
+| `auth.mode` | How to make the first owner |
+|---|---|
+| `spiffe` | Set `auth.bootstrap_owner_ids`. The server claims these owners before it loads the file. |
+| `legacy` or `hybrid` | Start the server one time in a terminal with the conditions that follow. The server asks for the owner account before it listens. |
+
+For the terminal start, all these conditions apply:
+
+- `fleet.apply_on_start` and `AGENT_VAULT_FLEET_APPLY_ON_START` are off.
+- `AGENT_VAULT_MASTER_PASSWORD` is not set. An empty variable counts as set for the owner question.
+- You do not use `--password-stdin`.
+
+If the instance has a master password, type it at the unlock question. Then create the owner.
+
+After a load, `POST /v1/auth/register` refuses the first account, also when the setting is off. The reason is that the loaded values stay in the database. In general, it refuses the first account while a managed resource exists.
+
+In `legacy` and `hybrid` mode, there is no offline command that makes the first owner. If you have no terminal, make the owner before the first load. While no owner and no managed resource exist and the setting is off, any person who can connect can register as the owner.
+
+A `reference` credential gets its value from the provider after the server starts. Until then, `/health/ready` reports `credential sources unavailable`, and the Substrate provider returns `Unavailable`.
 
 ## Kubernetes fleet example
 

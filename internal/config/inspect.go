@@ -27,6 +27,8 @@ func inspectValue(c Runtime, name string) interface{} {
 	switch name {
 	case "schema_version":
 		return c.SchemaVersion
+	case "fleet.apply_on_start":
+		return c.Fleet.ApplyOnStart
 	case "server.host":
 		return c.Server.Host
 	case "server.port":

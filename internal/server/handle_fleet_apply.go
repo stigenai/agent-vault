@@ -135,17 +135,29 @@ func (s *Server) handleFleetApply(w http.ResponseWriter, r *http.Request) {
 	}
 
 	response := fleetApplyResponse{PlanSHA256: digest}
+	applied, failed, err := s.applyFleetPlan(r.Context(), actor, manifest, imports, plan)
+	response.Applied = applied
+	if err != nil {
+		status, code := fleetApplyFailure(err)
+		jsonStatus(w, status, map[string]any{
+			"error": code, "failed_resource": failed, "applied": response.Applied,
+		})
+		return
+	}
+	jsonOK(w, response)
+}
+
+// applyFleetPlan runs the operations of a plan in order, for the API and for
+// the load at server start. On error it returns the resource that failed.
+func (s *Server) applyFleetPlan(ctx context.Context, actor *Actor, manifest *fleetconfig.Manifest,
+	imports map[fleetImportKey][]byte, plan *fleetplan.Plan) ([]fleetApplyResult, fleetplan.ResourceRef, error) {
+	var applied []fleetApplyResult
 	for _, operation := range plan.Operations {
 		if operation.Action == fleetplan.ActionNoop || operation.Action == fleetplan.ActionRetain {
 			continue
 		}
-		if err := s.applyFleetOperation(r.Context(), actor, manifest, imports, operation); err != nil {
-			var conflict *store.ManagedResourceConflict
-			status := http.StatusInternalServerError
-			code := "apply_failed"
-			if errors.As(err, &conflict) || errors.Is(err, sql.ErrNoRows) {
-				status, code = http.StatusConflict, "revision_conflict"
-			}
+		if err := s.applyFleetOperation(ctx, actor, manifest, imports, operation); err != nil {
+			status, code := fleetApplyFailure(err)
 			if s.metrics != nil {
 				if status == http.StatusConflict {
 					s.metrics.RecordFleetApply("conflict")
@@ -154,14 +166,11 @@ func (s *Server) handleFleetApply(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			s.logger.Warn("fleet reconcile failed",
-				"event", "fleet_reconcile", "outcome", code,
-				"applied_operations", len(response.Applied))
-			jsonStatus(w, status, map[string]any{
-				"error": code, "failed_resource": operation.Resource, "applied": response.Applied,
-			})
-			return
+				"event", "fleet_reconcile", "outcome", code, "actor", actor.ID,
+				"applied_operations", len(applied))
+			return applied, operation.Resource, err
 		}
-		response.Applied = append(response.Applied, fleetApplyResult{
+		applied = append(applied, fleetApplyResult{
 			Resource: operation.Resource, Action: operation.Action, Status: "applied",
 		})
 	}
@@ -169,9 +178,17 @@ func (s *Server) handleFleetApply(w http.ResponseWriter, r *http.Request) {
 		s.metrics.RecordFleetApply("success")
 	}
 	s.logger.Info("fleet reconcile complete",
-		"event", "fleet_reconcile", "outcome", "success",
-		"applied_operations", len(response.Applied))
-	jsonOK(w, response)
+		"event", "fleet_reconcile", "outcome", "success", "actor", actor.ID,
+		"applied_operations", len(applied))
+	return applied, fleetplan.ResourceRef{}, nil
+}
+
+func fleetApplyFailure(err error) (int, string) {
+	var conflict *store.ManagedResourceConflict
+	if errors.As(err, &conflict) || errors.Is(err, sql.ErrNoRows) {
+		return http.StatusConflict, "revision_conflict"
+	}
+	return http.StatusInternalServerError, "apply_failed"
 }
 
 func (s *Server) applyFleetOperation(ctx context.Context, actor *Actor, manifest *fleetconfig.Manifest, imports map[fleetImportKey][]byte, operation fleetplan.Operation) error {

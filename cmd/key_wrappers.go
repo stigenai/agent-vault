@@ -22,6 +22,9 @@ import (
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 )
 
+// buildKeyWrappers is a variable so that a test can use a test key provider.
+var buildKeyWrappers = buildConfiguredWrappers
+
 func unlockOrSetupWithConfiguredWrappers(
 	cmd *cobra.Command,
 	db store.Store,
@@ -37,7 +40,7 @@ func unlockOrSetupWithConfiguredWrappers(
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	wrappers, err := buildConfiguredWrappers(ctx, encryption.Wrappers, identitySource, authTrustDomains)
+	wrappers, err := buildKeyWrappers(ctx, encryption.Wrappers, identitySource, authTrustDomains)
 	if err != nil {
 		return nil, err
 	}
@@ -61,6 +64,11 @@ func unlockOrSetupWithWrapperSet(cmd *cobra.Command, db store.Store, passwordStd
 	}
 	masterKey, err := unlockWithWrappers(cmd, db, passwordStdin, encryption, wrappers)
 	reportWrappingChanges(ctx, cmd.ErrOrStderr(), persistence, wrappers, before)
+	if err == nil {
+		if rows, listErr := persistence.ListDEKWrappings(ctx, true); listErr == nil {
+			reportUnstoredWrappers(cmd.ErrOrStderr(), rows, wrappers)
+		}
+	}
 	return masterKey, err
 }
 
@@ -126,6 +134,10 @@ func unlockWithWrappers(cmd *cobra.Command, db store.Store, passwordStdin bool, 
 		return nil, errors.New("configured primary DEK wrapper is unavailable")
 	}
 	binding, err := keywrap.EnsureInstanceBinding(ctx, persistence)
+	if err != nil {
+		return nil, err
+	}
+	passwordStdin, encryption, err = firstKeyWithoutPassword(ctx, db, persistence, wrappers, passwordStdin, encryption, binding)
 	if err != nil {
 		return nil, err
 	}
