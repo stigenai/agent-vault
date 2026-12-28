@@ -136,14 +136,24 @@ func unlockOrSetupWithWrapperSet(cmd *cobra.Command, db store.Store, passwordStd
 }
 
 // setupForProvider is the first start with a provider wrapper. It must not make
-// a password copy of the DEK, so it refuses a master password and never prompts.
+// a password copy of the DEK, so it refuses a master password. It gets the
+// password from the same sources as unlockOrSetup.
 func setupForProvider(db store.Store, passwordStdin bool, configured runtimeconfig.SecretValue) (*auth.MasterKey, error) {
-	password := configured.Bytes()
-	if !configured.IsSet() && passwordStdin {
-		var err error
-		if password, err = readPasswordFromStdin(); err != nil {
-			return nil, err
-		}
+	var password []byte
+	var err error
+	switch {
+	case configured.IsSet():
+		password = configured.Bytes()
+	case passwordStdin:
+		password, err = readPasswordFromStdin()
+	default:
+		password, err = promptNewPassword(
+			"Enter master password (leave empty for passwordless): ",
+			"Confirm master password: ",
+		)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("password input: %w", err)
 	}
 	if len(password) > 0 {
 		vaultcrypto.WipeBytes(password)

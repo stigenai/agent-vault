@@ -383,10 +383,26 @@ func TestFirstStartWithProviderWritesNoPasswordCopy(t *testing.T) {
 		}
 	})
 
-	t.Run("no master password needs no terminal", func(t *testing.T) {
+	t.Run("a typed password is refused", func(t *testing.T) {
 		db := open(t)
-		unlocked, err := unlockOrSetupWithWrapperSet(&cobra.Command{}, db, false,
+		original := promptNewPassword
+		defer func() { promptNewPassword = original }()
+		promptNewPassword = func(string, string) ([]byte, error) { return []byte("typed-password"), nil }
+		_, err := unlockOrSetupWithWrapperSet(&cobra.Command{}, db, false,
 			runtimeconfig.Encryption{PrimaryWrapper: "kms"}, wrappers)
+		if err == nil || !strings.Contains(err.Error(), "remove the master password") {
+			t.Fatalf("err = %v", err)
+		}
+		if record, err := db.GetMasterKeyRecord(ctx); err != nil || record != nil {
+			t.Fatalf("the refused start wrote a key record: %v", err)
+		}
+	})
+
+	t.Run("an empty password starts", func(t *testing.T) {
+		db := open(t)
+		unlocked, err := unlockOrSetupWithWrapperSet(&cobra.Command{}, db, false, runtimeconfig.Encryption{
+			PrimaryWrapper: "kms", LegacyMasterPassword: runtimeconfig.NewSecretValue(nil),
+		}, wrappers)
 		if err != nil {
 			t.Fatal(err)
 		}
