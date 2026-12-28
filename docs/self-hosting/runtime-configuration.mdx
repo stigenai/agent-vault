@@ -128,6 +128,8 @@ When `encryption.wrappers` is non-empty, `primary_wrapper` is required and must 
 
 Startup uses only the persisted provider primary and fails closed when it is unavailable. Changing `primary_wrapper` performs verified add-before-retire rotation when both old and new wrappers remain in TOML. The age private identity is never accepted in runtime configuration. See [Encryption key recovery](/self-hosting/key-recovery) for the explicit, owner-authorized recovery procedure.
 
+Consider an empty database, no master password and no terminal. In that case the server makes the data key with no question. It stores only the wrapping of `primary_wrapper`, and writes no key before the provider wraps and unwraps it. If the provider is not available, the start fails. With a master password, or with `--password-stdin`, the start is as before.
+
 ### External secret providers
 
 Provider definitions are non-secret fleet configuration. Every replica builds the same registry and competes for database-backed refresh leases, so only one replica fetches a due credential. Provider values are immediately encrypted under the DEK; only the encrypted last-known-good cache is stored.
@@ -311,6 +313,8 @@ The load has the same meaning as `agent-vault config apply --yes`: it does not a
 - The load does not create a user, a session or a token. The first account that registers becomes the owner, as usual. The audit log uses the actor `system:fleet-apply-on-start`.
 - The load does not create or change an agent with the instance role `owner`. An owner must do that with `config apply`.
 - A resource that exists and has no manager blocks the load. This includes the built-in `default` vault. Do not put such a resource in the file, or adopt it first with `agent-vault config apply --adopt`.
+- The file must be a regular file of 1 MiB or less. A symbolic link to such a file is permitted.
+- With `server.detach`, the parent process waits 3 seconds for the server. If the load takes longer, the parent reports that the server did not respond, although the server can still start.
 - With this setting, the server does not ask for an owner account on a terminal. Register the first account after the server starts.
 
 A `reference` credential gets its value from the provider after the server starts. Until then, `/health/ready` reports `credential sources unavailable`, and the Substrate provider returns `Unavailable`.

@@ -32,15 +32,21 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
+	runtimeconfig "github.com/Infisical/agent-vault/internal/config"
+	"github.com/Infisical/agent-vault/internal/keywrap"
 	"github.com/Infisical/agent-vault/internal/store"
 	"github.com/Infisical/agent-vault/internal/substrate"
 	"github.com/Infisical/agent-vault/internal/substrate/credproviderpb"
+	"github.com/Infisical/agent-vault/internal/workloadidentity"
 )
 
 const (
 	fleetStartArgsEnv = "AV_TEST_SERVER_ARGS"
 	fleetStartActor   = "spiffe://substrate-actor.local/actor/space/task"
 	fleetStartValue   = "s3cret-import-value"
+	// fleetStartWrapperEnv makes the child process use a test key provider:
+	// "up" works, "down" fails.
+	fleetStartWrapperEnv = "AV_TEST_KEY_PROVIDER"
 )
 
 // TestFleetStartServerProcess is not a test. It runs the server command in a
@@ -49,6 +55,13 @@ func TestFleetStartServerProcess(t *testing.T) {
 	args := os.Getenv(fleetStartArgsEnv)
 	if args == "" {
 		t.Skip("child process helper")
+	}
+	if state := os.Getenv(fleetStartWrapperEnv); state != "" {
+		buildKeyWrappers = func(_ context.Context, configs []runtimeconfig.KeyWrapperConfig, _ *workloadidentity.Source, _ []string) (map[string]keywrap.KeyWrapper, error) {
+			wrapper := newEncryptedFaultWrapper("aws-kms", "test-key", 7)
+			wrapper.setFault(state == "down", false)
+			return map[string]keywrap.KeyWrapper{configs[0].Name: wrapper}, nil
+		}
 	}
 	rootCmd.SetArgs(strings.Split(args, "\n"))
 	if err := rootCmd.Execute(); err != nil {
@@ -85,6 +98,7 @@ type fleetStartServer struct {
 type fleetStartFixture struct {
 	dir, fleetPath string
 	databaseURL    string
+	keyProvider    string // "", "up" or "down"
 	serverBundle   string
 	clientCA       string
 	clientTLS      *tls.Config
@@ -180,6 +194,101 @@ func freeAddress(t *testing.T) (string, int) {
 	return l.Addr().String(), l.Addr().(*net.TCPAddr).Port
 }
 
+func (f *fleetStartFixture) encryptionConfig() string {
+	if f.keyProvider == "" {
+		return ""
+	}
+	return `
+[encryption]
+primary_wrapper = "primary"
+
+[[encryption.wrappers]]
+name = "primary"
+kind = "aws-kms"
+[encryption.wrappers.aws_kms]
+key_arn = "arn:aws:kms:us-east-1:000000000000:key/test"
+region = "us-east-1"
+`
+}
+
+func (s *fleetStartServer) waitFailure(t *testing.T) {
+	t.Helper()
+	select {
+	case err := <-s.done:
+		s.done <- err
+		if err == nil {
+			t.Fatalf("exit status 0\n%s", s.output)
+		}
+	case <-time.After(90 * time.Second):
+		t.Fatalf("server did not exit\n%s", s.output)
+	}
+}
+
+// keyState reports what the database holds of the data key.
+func keyState(t *testing.T, f *fleetStartFixture) (hasRecord, hasKeyCopy bool, wrappings int) {
+	t.Helper()
+	db, err := store.OpenStore(store.StoreConfig{SQLitePath: filepath.Join(f.dir, "db.sqlite")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	record, err := db.GetMasterKeyRecord(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.(store.DEKWrappingStore).ListDEKWrappings(context.Background(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record == nil {
+		return false, false, len(rows)
+	}
+	return true, record.DEKPlaintext != nil || record.DEKCiphertext != nil, len(rows)
+}
+
+// An empty database, no master password and no terminal: the key provider
+// wraps the new data key.
+func TestFleetApplyOnStartWithKeyProvider(t *testing.T) {
+	f := newFleetStartFixture(t)
+	f.writeFleet(t, f.write(t, "value", []byte(fleetStartValue)), "no-access")
+
+	f.keyProvider = "down"
+	f.start(t, "").waitFailure(t)
+	if hasRecord, _, wrappings := keyState(t, f); hasRecord || wrappings != 0 {
+		t.Fatalf("after a failed provider: record=%v wrappings=%d", hasRecord, wrappings)
+	}
+
+	f.keyProvider = "up"
+	for range 2 {
+		s := f.start(t, "")
+		s.waitReady(t)
+		if got := s.fetch(t, f); got != fleetStartValue {
+			t.Fatalf("FetchSecret = %q", got)
+		}
+		if strings.Contains(s.output.String(), "password") {
+			t.Fatalf("server asked for a password\n%s", s.output)
+		}
+		s.stop()
+		if hasRecord, hasKeyCopy, wrappings := keyState(t, f); !hasRecord || hasKeyCopy || wrappings != 1 {
+			t.Fatalf("record=%v keyCopy=%v wrappings=%d", hasRecord, hasKeyCopy, wrappings)
+		}
+	}
+}
+
+// With no key provider, the start still fails and makes no data key.
+func TestStartWithNoProviderAndNoTerminalMakesNoKey(t *testing.T) {
+	f := newFleetStartFixture(t)
+	f.writeFleet(t, f.write(t, "value", []byte(fleetStartValue)), "no-access")
+	s := f.start(t, "")
+	s.waitFailure(t)
+	if !strings.Contains(s.output.String(), "password input") {
+		t.Fatalf("unexpected failure\n%s", s.output)
+	}
+	if hasRecord, _, _ := keyState(t, f); hasRecord {
+		t.Fatal("a data key was made")
+	}
+}
+
 // start runs "agent-vault server" in a child process. stdin is the master
 // password input; extra are more server arguments.
 func (f *fleetStartFixture) start(t *testing.T, stdin string, extra ...string) *fleetStartServer {
@@ -212,7 +321,7 @@ apply_on_start = %q
 listen_address = %q
 server_cred_bundle = %q
 client_ca_file = %q
-`, httpPort, proxyPort, database, f.fleetPath, s.grpcAddr, f.serverBundle, f.clientCA)))
+`, httpPort, proxyPort, database, f.fleetPath, s.grpcAddr, f.serverBundle, f.clientCA)+f.encryptionConfig()))
 
 	args := append([]string{"server", "--config", configPath}, extra...)
 	s.cmd = exec.Command(os.Args[0], "-test.run=^TestFleetStartServerProcess$") //nolint:gosec // the test binary
@@ -220,6 +329,7 @@ client_ca_file = %q
 	s.cmd.Env = []string{
 		"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH"),
 		fleetStartArgsEnv + "=" + strings.Join(args, "\n"), "AV_TEST_DATABASE=" + f.databaseURL,
+		fleetStartWrapperEnv + "=" + f.keyProvider,
 	}
 	s.cmd.Stdin = strings.NewReader(stdin)
 	s.cmd.Stdout, s.cmd.Stderr = s.output, s.output
@@ -399,6 +509,9 @@ func TestFleetApplyOnStartFailuresExit(t *testing.T) {
 		"owner agent": {func(t *testing.T, f *fleetStartFixture) {
 			f.writeFleet(t, f.write(t, "value", []byte(fleetStartValue)), "owner")
 		}, `agent "worker"`},
+		"file too large": {func(t *testing.T, f *fleetStartFixture) {
+			f.write(t, "fleet.toml", bytes.Repeat([]byte("#"), maxFleetStartFileBytes+1))
+		}, "larger than"},
 		"unadopted resource": {func(t *testing.T, f *fleetStartFixture) {
 			f.write(t, "fleet.toml", []byte("schema_version = 1\nmanager = \"m\"\n[[vaults]]\nname = \"default\"\n"))
 		}, `enable_adoption vault "default"`},
@@ -461,7 +574,8 @@ func TestFleetApplyOnStartPostgresReplicas(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.writeFleet(t, pipe, "no-access")
-	replicas := []*fleetStartServer{f.start(t, "\n", "--password-stdin"), f.start(t, "\n", "--password-stdin")}
+	f.keyProvider = "up"
+	replicas := []*fleetStartServer{f.start(t, ""), f.start(t, "")}
 	time.Sleep(5 * time.Second) // let both reach the load
 	writePipe(t, pipe, replicas...)
 	applied := 0

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/Infisical/agent-vault/internal/auth"
@@ -18,7 +19,11 @@ import (
 	"github.com/Infisical/agent-vault/internal/workloadidentity"
 	"github.com/spf13/cobra"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
+	"golang.org/x/term"
 )
+
+// buildKeyWrappers is a variable so that a test can use a test key provider.
+var buildKeyWrappers = buildConfiguredWrappers
 
 func unlockOrSetupWithConfiguredWrappers(
 	cmd *cobra.Command,
@@ -35,7 +40,7 @@ func unlockOrSetupWithConfiguredWrappers(
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	wrappers, err := buildConfiguredWrappers(ctx, encryption.Wrappers, identitySource, authTrustDomains)
+	wrappers, err := buildKeyWrappers(ctx, encryption.Wrappers, identitySource, authTrustDomains)
 	if err != nil {
 		return nil, err
 	}
@@ -59,6 +64,13 @@ func unlockOrSetupWithWrapperSet(cmd *cobra.Command, db store.Store, passwordStd
 	binding, err := keywrap.EnsureInstanceBinding(ctx, persistence)
 	if err != nil {
 		return nil, err
+	}
+	// --password-stdin and a configured password are explicit requests for the
+	// password path. A terminal can ask for one.
+	if !passwordStdin && !encryption.LegacyMasterPassword.IsSet() && !term.IsTerminal(int(os.Stdin.Fd())) {
+		if err := setupKeyWithProvider(ctx, db, persistence, wrappers, encryption.PrimaryWrapper, binding); err != nil {
+			return nil, fmt.Errorf("first key setup with the configured wrapper: %w", err)
+		}
 	}
 	persistedPrimary, err := persistence.GetPrimaryDEKWrapping(ctx)
 	if err == nil {
@@ -101,14 +113,9 @@ func unlockOrSetupWithWrapperSet(cmd *cobra.Command, db store.Store, passwordStd
 		masterKey.Wipe()
 		return nil, fmt.Errorf("migrate DEK to configured primary wrapper: %w", err)
 	}
-	for name, wrapper := range wrappers {
-		if name == encryption.PrimaryWrapper {
-			continue
-		}
-		if _, err := keywrap.EnsureAdditional(ctx, persistence, wrapper, masterKey.Key(), binding); err != nil {
-			masterKey.Wipe()
-			return nil, fmt.Errorf("add DEK wrapping %q: %w", name, err)
-		}
+	if err := ensureAdditionalWrappers(ctx, persistence, wrappers, encryption.PrimaryWrapper, masterKey.Key(), binding); err != nil {
+		masterKey.Wipe()
+		return nil, err
 	}
 	return masterKey, nil
 }

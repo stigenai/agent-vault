@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/Infisical/agent-vault/internal/fleetconfig"
@@ -11,6 +12,9 @@ import (
 	"github.com/Infisical/agent-vault/internal/server"
 	"github.com/spf13/cobra"
 )
+
+// maxFleetStartFileBytes limits the fleet file of the load at server start.
+const maxFleetStartFileBytes = 1 << 20
 
 // startFleetProviders resolves provider imports with the providers of the
 // server. It accepts the same provider kinds as "config apply".
@@ -57,6 +61,13 @@ func loadFleetOnStart(ctx context.Context, srv *server.Server, path string) erro
 	options := fleetconfig.LoadOptions{ImportProviders: providers}
 	if registry != nil {
 		options.Providers = registry
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxFleetStartFileBytes {
+		return fmt.Errorf("must be a regular file, not larger than %d bytes", maxFleetStartFileBytes)
 	}
 	manifest, err := fleetconfig.LoadFiles([]string{path}, options)
 	if err != nil {
