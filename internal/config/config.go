@@ -62,6 +62,13 @@ type Runtime struct {
 	// API; disabled when ListenAddress is empty. TOML-only (no env/flag);
 	// empty identities fall back to the Substrate defaults.
 	SubstrateProvider SubstrateProvider
+	Fleet             Fleet
+}
+
+// Fleet names the desired-state file that the server applies at start.
+type Fleet struct {
+	// ApplyOnStart is a local file path. Empty disables the load.
+	ApplyOnStart string
 }
 
 type SubstrateProvider struct {
@@ -223,6 +230,11 @@ type Partial struct {
 	SecretProviders *[]SecretProviderConfig `toml:"secret_providers"`
 	// SubstrateProvider is the [substrate_provider] table.
 	SubstrateProvider PartialSubstrateProvider `toml:"substrate_provider"`
+	Fleet             PartialFleet             `toml:"fleet"`
+}
+
+type PartialFleet struct {
+	ApplyOnStart *string `toml:"apply_on_start"`
 }
 
 type PartialSubstrateProvider struct {
@@ -372,6 +384,7 @@ var fieldNames = []string{
 	"logs.max_age", "logs.max_rows_per_vault", "logs.retention_locked",
 	"rate_limit.profile", "rate_limit.locked",
 	"telemetry.enabled", "telemetry.metrics_enabled",
+	"fleet.apply_on_start",
 }
 
 func defaultSources() map[string]Source {

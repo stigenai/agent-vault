@@ -74,6 +74,9 @@ locked = true
 [telemetry]
 enabled = false
 metrics_enabled = true
+
+[fleet]
+apply_on_start = "/toml/fleet.toml"
 `
 
 func TestDefaults(t *testing.T) {
@@ -144,6 +147,7 @@ func TestLoadFullTOMLAndSources(t *testing.T) {
 		Logs:      Logs{MaxAge: 48 * time.Hour, MaxRowsPerVault: 20000, RetentionLocked: true},
 		RateLimit: RateLimit{Profile: "strict", Locked: true},
 		Telemetry: Telemetry{Enabled: false, MetricsEnabled: true},
+		Fleet:     Fleet{ApplyOnStart: "/toml/fleet.toml"},
 	}
 	if !reflect.DeepEqual(got.Config, want) {
 		t.Fatalf("loaded config mismatch\n got: %#v\nwant: %#v", got.Config, want)
@@ -189,7 +193,8 @@ func TestLoadPrecedenceEveryField(t *testing.T) {
 		"AGENT_VAULT_LOGS_MAX_AGE_HOURS":   "72", "AGENT_VAULT_LOGS_MAX_ROWS_PER_VAULT": "30000",
 		"AGENT_VAULT_LOGS_RETENTION_LOCK": "false", "AGENT_VAULT_RATELIMIT_PROFILE": "loose",
 		"AGENT_VAULT_RATELIMIT_LOCK": "false", "AGENT_VAULT_TELEMETRY": "true",
-		"AGENT_VAULT_METRICS_ENABLED": "false",
+		"AGENT_VAULT_METRICS_ENABLED":      "false",
+		"AGENT_VAULT_FLEET_APPLY_ON_START": "/env/fleet.toml",
 	}
 
 	resolver := Resolver{ReadFile: func(string, int64) ([]byte, error) { return []byte("toml-smtp-password"), nil }}
@@ -393,6 +398,7 @@ func allFlagOverrides() Partial {
 	trustDomains := []string{"spiffe://flag.example"}
 	maxAge, rows, retention := Duration(96*time.Hour), int64(40000), true
 	profile, locked, telemetry, metrics := "off", true, false, true
+	fleetFile := "/flag/fleet.toml"
 	return Partial{
 		SchemaVersion: &version,
 		Server:        PartialServer{Host: &host, Port: &port, ProxyPort: &proxyPort, ExternalAddress: &external, LogLevel: &level, Detach: &detach},
@@ -411,6 +417,7 @@ func allFlagOverrides() Partial {
 		Logs:      PartialLogs{MaxAge: &maxAge, MaxRowsPerVault: &rows, RetentionLocked: &retention},
 		RateLimit: PartialRateLimit{Profile: &profile, Locked: &locked},
 		Telemetry: PartialTelemetry{Enabled: &telemetry, MetricsEnabled: &metrics},
+		Fleet:     PartialFleet{ApplyOnStart: &fleetFile},
 	}
 }
 
@@ -431,6 +438,7 @@ func flagRuntime() Runtime {
 		Logs:      Logs{MaxAge: 96 * time.Hour, MaxRowsPerVault: 40000, RetentionLocked: true},
 		RateLimit: RateLimit{Profile: "off", Locked: true},
 		Telemetry: Telemetry{Enabled: false, MetricsEnabled: true},
+		Fleet:     Fleet{ApplyOnStart: "/flag/fleet.toml"},
 	}
 	result.Database.ConnectTimeout = 25 * time.Second
 	result.Database.TLSMode = "verify-full"

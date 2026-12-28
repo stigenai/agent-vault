@@ -200,6 +200,7 @@ func applyEnvironment(result *Result, lookup LookupEnv) error {
 		result.Sources[field] = SourceEnvironment
 	}
 
+	setString("AGENT_VAULT_FLEET_APPLY_ON_START", "fleet.apply_on_start", &result.Config.Fleet.ApplyOnStart)
 	setString("AGENT_VAULT_HOST", "server.host", &result.Config.Server.Host)
 	if err := setInt("PORT", "server.port", &result.Config.Server.Port); err != nil {
 		return err
@@ -510,6 +511,10 @@ func applyPartial(result *Result, partial Partial, source Source, resolver Resol
 	if v := partial.Logs.RetentionLocked; v != nil {
 		result.Config.Logs.RetentionLocked = *v
 		set("logs.retention_locked")
+	}
+	if v := partial.Fleet.ApplyOnStart; v != nil {
+		result.Config.Fleet.ApplyOnStart = *v
+		result.Sources["fleet.apply_on_start"] = source
 	}
 	if v := partial.RateLimit.Profile; v != nil {
 		result.Config.RateLimit.Profile = strings.ToLower(*v)
