@@ -1148,6 +1148,8 @@ Password changes only re-wrap the encryption key (one database row). No credenti
 
 <AccordionGroup>
   <Accordion title="agent-vault owner key-recovery retire-password">
+    Password mode without SPIRE cannot use this command. The `master-password` commands refuse to run while a provider wrapping is primary.
+
     ```bash
     agent-vault owner key-recovery retire-password --config <path> --confirm-retire
     ```

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	runtimeconfig "github.com/Infisical/agent-vault/internal/config"
 	"github.com/Infisical/agent-vault/internal/keywrap"
@@ -297,5 +298,93 @@ func TestRetirePasswordWrappingRefuses(t *testing.T) {
 				t.Fatalf("events = %#v, %v", events, err)
 			}
 		})
+	}
+}
+
+func TestMasterPasswordCommandsRefuseWithProviderPrimary(t *testing.T) {
+	ctx := context.Background()
+	for _, command := range []*cobra.Command{masterPasswordSetCmd, masterPasswordChangeCmd, masterPasswordRemoveCmd} {
+		t.Run(command.Name(), func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("DATABASE_URL", "")
+			path, err := store.DefaultDBPath()
+			if err != nil {
+				t.Fatal(err)
+			}
+			db, err := store.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			// "set" needs a passwordless record; the others need a password one.
+			password := []byte("old-password")
+			if command == masterPasswordSetCmd {
+				password = nil
+			}
+			unlocked, err := setupMasterKey(db, bytes.Clone(password))
+			if err != nil {
+				t.Fatal(err)
+			}
+			unlocked.Wipe()
+			binding, err := keywrap.EnsureInstanceBinding(ctx, db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Add the wrapping without clearing the plain copy, so that "set"
+			// reaches its own check.
+			record := &store.DEKWrappingRecord{Provider: "test-kms", KeyID: binding.InstanceID,
+				WrappedDEK: []byte("x"), Status: store.DEKWrappingPrimary, VerifiedAt: time.Now()}
+			if err := db.InsertDEKWrapping(ctx, record); err != nil {
+				t.Fatal(err)
+			}
+			before, err := db.GetMasterKeyRecord(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			err = command.RunE(command, nil)
+			if err == nil || !strings.Contains(err.Error(), "owner key-recovery retire-password") {
+				t.Fatalf("err = %v", err)
+			}
+			after, err := db.GetMasterKeyRecord(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(before.DEKCiphertext, after.DEKCiphertext) || !bytes.Equal(before.DEKPlaintext, after.DEKPlaintext) {
+				t.Fatal("the command changed the stored key")
+			}
+		})
+	}
+}
+
+// Before the refusal, "master-password remove" could store the plain DEK while
+// a provider wrapping was primary. retire-password removes that copy too.
+func TestRetirePasswordWrappingRemovesPlaintextCopy(t *testing.T) {
+	ctx := context.Background()
+	db, path, actor := retireFixture(t)
+	wrappers := map[string]keywrap.KeyWrapper{"kms": newOpaqueWrapper()}
+	unlocked, err := unlockOrSetupWithPassword(db, []byte("old-password"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlocked.Wipe()
+	promote(t, db, wrappers)
+	record, err := db.GetMasterKeyRecord(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dek := bytes.Clone(unlocked.Key())
+	record.DEKPlaintext = dek
+	record.DEKCiphertext, record.DEKNonce = nil, nil
+	if err := db.UpdateMasterKeyRecord(ctx, record); err != nil {
+		t.Fatal(err)
+	}
+
+	removed, err := retirePasswordWrapping(ctx, db, wrappers, actor, testOwnerSPIFFEID)
+	if err != nil || !removed {
+		t.Fatalf("removed = %v, %v", removed, err)
+	}
+	if found := databaseFilesContain(t, path, dek); len(found) > 0 {
+		t.Fatalf("plain copy remains in %v", found)
 	}
 }

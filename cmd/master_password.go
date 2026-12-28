@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 
@@ -40,6 +42,9 @@ var masterPasswordSetCmd = &cobra.Command{
 		}
 		if record == nil {
 			return fmt.Errorf("no master key record found — run 'agent-vault server' first")
+		}
+		if err := refuseWithProviderPrimary(ctx, db); err != nil {
+			return err
 		}
 		if passwordWrappingRemoved(record) {
 			return errPasswordWrappingRemoved
@@ -116,6 +121,9 @@ var masterPasswordChangeCmd = &cobra.Command{
 		}
 		if record == nil {
 			return fmt.Errorf("no master key record found — run 'agent-vault server' first")
+		}
+		if err := refuseWithProviderPrimary(ctx, db); err != nil {
+			return err
 		}
 		if passwordWrappingRemoved(record) {
 			return errPasswordWrappingRemoved
@@ -198,6 +206,9 @@ var masterPasswordRemoveCmd = &cobra.Command{
 		if record == nil {
 			return fmt.Errorf("no master key record found — run 'agent-vault server' first")
 		}
+		if err := refuseWithProviderPrimary(ctx, db); err != nil {
+			return err
+		}
 		if passwordWrappingRemoved(record) {
 			return errPasswordWrappingRemoved
 		}
@@ -239,6 +250,24 @@ var masterPasswordRemoveCmd = &cobra.Command{
 		fmt.Fprintln(cmd.OutOrStderr(), "Security now depends on filesystem access controls.")
 		return nil
 	},
+}
+
+// refuseWithProviderPrimary stops each master-password command when a provider
+// wrapping is primary. "set" and "change" would make a new password copy of the
+// DEK, and "remove" would store the DEK in plaintext.
+func refuseWithProviderPrimary(ctx context.Context, db store.Store) error {
+	wrappings, ok := db.(store.DEKWrappingStore)
+	if !ok {
+		return nil
+	}
+	primary, err := wrappings.GetPrimaryDEKWrapping(ctx)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("checking for a provider wrapping: %w", err)
+	}
+	return fmt.Errorf("a %s wrapping of the encryption key is primary: master-password commands cannot run; to remove the password copy, use 'agent-vault owner key-recovery retire-password'", primary.Provider)
 }
 
 // ensureServerStopped checks that no server process is running.
