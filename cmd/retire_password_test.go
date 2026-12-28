@@ -357,6 +357,47 @@ func TestMasterPasswordCommandsRefuseWithProviderPrimary(t *testing.T) {
 	}
 }
 
+func TestFirstStartWithProviderWritesNoPasswordCopy(t *testing.T) {
+	ctx := context.Background()
+	wrappers := map[string]keywrap.KeyWrapper{"kms": newOpaqueWrapper()}
+	open := func(t *testing.T) *store.SQLStore {
+		t.Helper()
+		db, err := store.Open(filepath.Join(t.TempDir(), "new.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		return db
+	}
+
+	t.Run("a master password is refused", func(t *testing.T) {
+		db := open(t)
+		_, err := unlockOrSetupWithWrapperSet(&cobra.Command{}, db, false, runtimeconfig.Encryption{
+			PrimaryWrapper: "kms", LegacyMasterPassword: runtimeconfig.NewSecretValue([]byte("old-password")),
+		}, wrappers)
+		if err == nil || !strings.Contains(err.Error(), "remove the master password") {
+			t.Fatalf("err = %v", err)
+		}
+		if record, err := db.GetMasterKeyRecord(ctx); err != nil || record != nil {
+			t.Fatalf("the refused start wrote a key record: %v", err)
+		}
+	})
+
+	t.Run("no master password needs no terminal", func(t *testing.T) {
+		db := open(t)
+		unlocked, err := unlockOrSetupWithWrapperSet(&cobra.Command{}, db, false,
+			runtimeconfig.Encryption{PrimaryWrapper: "kms"}, wrappers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		unlocked.Wipe()
+		record, err := db.GetMasterKeyRecord(ctx)
+		if err != nil || !passwordWrappingRemoved(record) {
+			t.Fatalf("a password or plain copy is stored: %v", err)
+		}
+	})
+}
+
 // Before the refusal, "master-password remove" could store the plain DEK while
 // a provider wrapping was primary. retire-password removes that copy too.
 func TestRetirePasswordWrappingRemovesPlaintextCopy(t *testing.T) {

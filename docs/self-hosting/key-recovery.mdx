@@ -95,7 +95,7 @@ The command never runs automatically. Before you run it, read these limits:
 - You cannot then start the server with only the master password. A rollback to a version or a configuration that has no provider wrapper does not work.
 - A provider wrapper must be primary. The command unwraps the DEK with that provider and verifies it before it removes the copy. If another process changes the primary, the command removes nothing.
 - The CLI needs the same access as for recovery: the database, the server TOML, the provider, and an SVID of an active instance owner.
-- An instance in password mode with no SPIRE cannot use this command. Such an instance can start with a new, empty database and the provider wrapper from the first start, with no master password. The data in the old database does not move to the new one.
+- An instance in password mode with no SPIRE cannot use this command. Such an instance can start with a new, empty database and the provider wrapper from the first start. That first start refuses a master password. The data in the old database does not move to the new one.
 - `key-recovery history` shows the removal with the recovery wrapper `password/removed`.
 - A second run removes nothing and records nothing.
 

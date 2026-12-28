@@ -96,7 +96,16 @@ func unlockOrSetupWithWrapperSet(cmd *cobra.Command, db store.Store, passwordStd
 		return nil, err
 	}
 
-	masterKey, err := unlockOrSetup(cmd, db, passwordStdin, encryption.LegacyMasterPassword)
+	record, err := db.GetMasterKeyRecord(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var masterKey *auth.MasterKey
+	if record == nil {
+		masterKey, err = setupForProvider(db, passwordStdin, encryption.LegacyMasterPassword)
+	} else {
+		masterKey, err = unlockOrSetup(cmd, db, passwordStdin, encryption.LegacyMasterPassword)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -114,6 +123,23 @@ func unlockOrSetupWithWrapperSet(cmd *cobra.Command, db store.Store, passwordStd
 		}
 	}
 	return masterKey, nil
+}
+
+// setupForProvider is the first start with a provider wrapper. It must not make
+// a password copy of the DEK, so it refuses a master password and never prompts.
+func setupForProvider(db store.Store, passwordStdin bool, configured runtimeconfig.SecretValue) (*auth.MasterKey, error) {
+	password := configured.Bytes()
+	if !configured.IsSet() && passwordStdin {
+		var err error
+		if password, err = readPasswordFromStdin(); err != nil {
+			return nil, err
+		}
+	}
+	if len(password) > 0 {
+		vaultcrypto.WipeBytes(password)
+		return nil, errors.New("a new instance with a provider wrapper takes no master password, because the password would keep a second copy of the encryption key: remove the master password and start again")
+	}
+	return setupMasterKey(db, nil)
 }
 
 func wrapperForIdentity(wrappers map[string]keywrap.KeyWrapper, provider, keyID string) keywrap.KeyWrapper {
