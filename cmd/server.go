@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -467,6 +468,14 @@ func promptOwnerSetup(cmd *cobra.Command, db store.Store, masterPassword []byte)
 	return nil
 }
 
+// errPasswordWrappingRemoved explains a start without the provider wrapper after
+// "owner key-recovery retire-password".
+var errPasswordWrappingRemoved = errors.New("the password wrapping of the encryption key was removed: a master password cannot unlock this instance; start the server with a TOML config file that has the encryption.wrappers entry for the primary provider")
+
+func passwordWrappingRemoved(record *store.MasterKeyRecord) bool {
+	return record.DEKCiphertext == nil && record.DEKPlaintext == nil
+}
+
 // unlockOrSetup resolves the DEK from the already-resolved runtime config,
 // then --password-stdin, then the interactive compatibility flow.
 func unlockOrSetup(cmd *cobra.Command, db store.Store, passwordStdin bool, configuredPassword runtimeconfig.SecretValue) (*auth.MasterKey, error) {
@@ -511,6 +520,10 @@ func unlockOrSetup(cmd *cobra.Command, db store.Store, passwordStdin bool, confi
 			return nil, fmt.Errorf("unlocking (passwordless): %w", err)
 		}
 		return mk, nil
+	}
+
+	if passwordWrappingRemoved(record) {
+		return nil, errPasswordWrappingRemoved
 	}
 
 	// Password-protected — interactive unlock, up to 3 attempts
@@ -561,6 +574,11 @@ func unlockOrSetupWithPassword(db store.Store, password []byte) (*auth.MasterKey
 			return nil, fmt.Errorf("unlocking (passwordless): %w", err)
 		}
 		return mk, nil
+	}
+
+	if passwordWrappingRemoved(record) {
+		crypto.WipeBytes(password)
+		return nil, errPasswordWrappingRemoved
 	}
 
 	// Password-protected — single attempt, no retry
@@ -626,6 +644,12 @@ func setupMasterKey(db store.Store, password []byte) (*auth.MasterKey, error) {
 			crypto.WipeBytes(password)
 		}
 		return auth.UnlockPasswordless(verRec)
+	}
+
+	if passwordWrappingRemoved(existing) {
+		mk.Wipe()
+		crypto.WipeBytes(password)
+		return nil, errPasswordWrappingRemoved
 	}
 
 	if len(password) > 0 {

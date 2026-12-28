@@ -80,6 +80,44 @@ agent-vault owner key-recovery history \
 
 The history contains only timestamps, actor SPIFFE IDs, public provider/key identifiers, versions, and wrapping row IDs. It contains no private identity, DEK, provider token, ciphertext, or database credential.
 
+## Remove the password wrapping
+
+A change from a master password to a provider wrapper keeps the password-wrapped copy of the DEK in the database. A person who has the old password and a copy of the database can still decrypt each value. Remove the copy when you no longer need a rollback:
+
+```bash
+agent-vault owner key-recovery retire-password \
+  --config /etc/agent-vault/server.toml \
+  --confirm-retire
+```
+
+The command never runs automatically.
+
+First add an `age-x25519` recovery wrapper to `encryption.wrappers` and start the server one time. After the removal, the provider wrapping and the recovery wrapping are the only ways to the DEK. The command counts only a recovery wrapping whose recipient is in the config file now. If there is none, it refuses. `--allow-no-recovery` removes the copy anyway. Then a lost provider key makes all values unreadable.
+
+Before you run it, read these limits:
+
+- You cannot then start the server with only the master password. A rollback to a version or a configuration that has no provider wrapper does not work.
+- A provider wrapper must be primary. The command unwraps the DEK with that provider and verifies it before it removes the copy. If another process changes the primary, the command removes nothing.
+- The CLI needs the same access as for recovery: the database, the server TOML, the provider, and an SVID of an active instance owner.
+- An instance in password mode with no SPIRE cannot use this command. Such an instance can start with a new, empty database and the provider wrapper from the first start. That first start refuses a master password. The data in the old database does not move to the new one.
+- `key-recovery history` shows the removal with the recovery wrapper `password/removed`.
+- A second run removes nothing and records nothing.
+- The SPIFFE check trusts the Workload API socket that the config file names, as `recover` does. A person who can write the database and select the config file can use any owner ID, and the audit event shows that ID.
+
+Remove `AGENT_VAULT_MASTER_PASSWORD` (or `encryption.legacy_master_password`) from your configuration after the command. The server ignores the password and prints a warning.
+
+The `master-password set`, `change`, and `remove` commands refuse to run while a provider wrapping is primary, before and after the removal.
+
+### Old copies of the database
+
+The command removes the copy from the live database only.
+
+- **Backups.** Each backup from before the command still contains the password-wrapped copy. Delete those backups or re-encrypt them. This includes the `<database>.backup-<time>` files that `install.sh` makes at each upgrade.
+- **SQLite.** The command rebuilds the database file and truncates the WAL file. The rebuild needs free disk space of about the database size. Its peak memory use is two to four times that size: it was 222 MB for a 60 MB database and 888 MB for a 400 MB database. Set the memory limit of the pod to permit this. If a step fails, the command names the cause. Correct it and run the command again. The command cannot erase old disk blocks, file system snapshots, or volume snapshots.
+- **PostgreSQL.** The old row version stays in the data files until `VACUUM` removes it, and `VACUUM` does not erase the bytes immediately. WAL files, WAL archives, replicas, and backups can also contain the old value. Delete or re-encrypt archives and backups according to your retention policy.
+
+This command does not change the DEK. If a person possibly has both the old password and an old copy of the database, replace the stored values at their sources.
+
 ## Return to service
 
 1. Remove the private age identity volume from the pod and delete the recovery pod.

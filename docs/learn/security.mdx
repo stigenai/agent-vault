@@ -44,6 +44,8 @@ Agent Vault uses a **KEK/DEK key-wrapping architecture**:
 
 Each encryption operation uses a fresh random nonce generated from `crypto/rand`. Credential values are decrypted in memory only at proxy time to resolve auth headers, then discarded.
 
+**Provider wrappers**: when AWS KMS or OpenBao Transit becomes primary, the database keeps the password-wrapped copy of the DEK for a rollback. An owner can [remove it](/self-hosting/key-recovery#remove-the-password-wrapping). Until then, the old master password and a copy of the database are enough to decrypt each value.
+
 **Password changes are lightweight**: changing the master password re-wraps the DEK under a new KEK — a single database update with zero credential re-encryption. For single-instance (SQLite) deployments, you can add, change, or remove the password using `agent-vault master-password set|change|remove`. When using PostgreSQL with multiple instances, these CLI commands require `--force` after stopping all instances. See the [PostgreSQL guide](/self-hosting/postgres) for detailed rotation steps.
 
 <Note>
