@@ -62,7 +62,7 @@ agent-vault owner key-recovery recover \
 
 For standard input, use `--identity-file -`. The command:
 
-1. obtains the live SVID from `auth.workload_api` and verifies its exact database actor is active with owner role;
+1. obtains the live SVID from `auth.workload_api`, and makes sure that the SVID passes the [owner check](#owner-check-and-audit-actor);
 2. decrypts only the selected age wrapping and verifies the recovered DEK against the instance sentinel;
 3. asks the configured KMS or Transit provider to wrap and unwrap the DEK;
 4. adds the verified ciphertext before changing any current primary; and
@@ -79,6 +79,18 @@ agent-vault owner key-recovery history \
 ```
 
 The history contains only timestamps, actor SPIFFE IDs, public provider/key identifiers, versions, and wrapping row IDs. It contains no private identity, DEK, provider token, ciphertext, or database credential.
+
+## Owner check and audit actor
+
+The `recover`, `retire-password`, and `history` commands use the same check:
+
+1. The CLI reads the SVID from the socket in `auth.workload_api`.
+2. The trust domain of the SVID must be in `auth.trust_domains`. The match is exact: a listed domain does not include its subdomains.
+3. An active instance owner in the database must have the exact SPIFFE ID.
+
+`recover` and `retire-password` write the presented SPIFFE ID to the audit event after this check. `history` only reads events. It does not examine the actors of earlier events again.
+
+The audit actor does not prove who ran the command or who issued the SVID. The caller selects the config file, so the caller controls `auth.workload_api` and `auth.trust_domains`. A person with these two rights can supply an owner identity: database write access and control of the config file. The audit event then shows that ID. Limit write access to the database and to the server TOML. To prove who ran a command, use a record that the caller cannot change. An example is the audit log of your cluster or key provider.
 
 ## Remove the password wrapping
 
@@ -98,11 +110,11 @@ Before you run it, read these limits:
 
 - You cannot then start the server with only the master password. A rollback to a version or a configuration that has no provider wrapper does not work.
 - A provider wrapper must be primary. The command unwraps the DEK with that provider and verifies it before it removes the copy. If another process changes the primary, the command removes nothing.
-- The CLI needs the same access as for recovery: the database, the server TOML, the provider, and an SVID of an active instance owner.
+- The CLI needs the same access as for recovery: the database, the server TOML, the provider, and an SVID of an active instance owner. The SVID must be in a listed trust domain.
 - An instance in password mode with no SPIRE cannot use this command. Such an instance can start with a new, empty database and the provider wrapper from the first start. That first start refuses a master password. The data in the old database does not move to the new one.
 - `key-recovery history` shows the removal with the recovery wrapper `password/removed`.
 - A second run removes nothing and records nothing.
-- The SPIFFE check trusts the Workload API socket that the config file names, as `recover` does. A person who can write the database and select the config file can use any owner ID, and the audit event shows that ID.
+- The [owner check](#owner-check-and-audit-actor) trusts the config file that the caller selects.
 
 Remove `AGENT_VAULT_MASTER_PASSWORD` (or `encryption.legacy_master_password`) from your configuration after the command. The server ignores the password and prints a warning.
 
