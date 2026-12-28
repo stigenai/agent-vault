@@ -188,13 +188,13 @@ func TestFirstKeySetupWithProvider(t *testing.T) {
 	}
 }
 
-// hookWrapper runs a function one time, during the first wrap.
-type hookWrapper struct {
+// duringWrapHook runs a function one time, during the first wrap.
+type duringWrapHook struct {
 	keywrap.KeyWrapper
 	hook func()
 }
 
-func (w *hookWrapper) Wrap(ctx context.Context, dek []byte, binding keywrap.Binding) (keywrap.WrappedDEK, error) {
+func (w *duringWrapHook) Wrap(ctx context.Context, dek []byte, binding keywrap.Binding) (keywrap.WrappedDEK, error) {
 	if hook := w.hook; hook != nil {
 		w.hook = nil
 		hook()
@@ -211,7 +211,7 @@ func TestFirstKeySetupWithAPasswordPathWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
-	wrapper := &hookWrapper{KeyWrapper: newEncryptedFaultWrapper("test-kms", "key", 1)}
+	wrapper := &duringWrapHook{KeyWrapper: newEncryptedFaultWrapper("test-kms", "key", 1)}
 	wrapper.hook = func() {
 		other, err := setupMasterKey(db, nil)
 		if err != nil {

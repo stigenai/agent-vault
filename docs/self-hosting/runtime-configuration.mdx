@@ -128,7 +128,7 @@ When `encryption.wrappers` is non-empty, `primary_wrapper` is required and must 
 
 Startup uses only the persisted provider primary and fails closed when it is unavailable. Changing `primary_wrapper` performs verified add-before-retire rotation when both old and new wrappers remain in TOML. The age private identity is never accepted in runtime configuration. See [Encryption key recovery](/self-hosting/key-recovery) for the explicit, owner-authorized recovery procedure.
 
-Consider an empty database, no master password and no terminal. In that case the server makes the data key with no question. It stores only the wrapping of `primary_wrapper`, and writes no key before the provider wraps and unwraps it. If the provider is not available, the start fails. An empty password variable, or an empty line with `--password-stdin`, is no password. With a password, the start is as before.
+Consider an empty database, no master password and no terminal. In that case the server makes the data key with no question. It stores only the wrapping of `primary_wrapper`, and writes no key before the provider wraps and unwraps it. If the provider is not available, the start fails. An empty password variable, or an empty line with `--password-stdin`, is no password.
 
 The server makes this key only if no encrypted value exists. It examines the database and, with SQLite, the CA key in `~/.agent-vault/ca`. If the key rows are lost and encrypted values exist, the start fails. Restore the rows of `master_key` and `dek_wrappings` from a backup. Do not delete the encrypted values.
 
