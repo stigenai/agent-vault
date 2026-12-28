@@ -65,9 +65,36 @@ func unlockOrSetupWithWrapperSet(cmd *cobra.Command, db store.Store, passwordStd
 	if err != nil {
 		return nil, err
 	}
-	// --password-stdin and a configured password are explicit requests for the
-	// password path. A terminal can ask for one.
-	if !passwordStdin && !encryption.LegacyMasterPassword.IsSet() && !term.IsTerminal(int(os.Stdin.Fd())) {
+	// An empty password is no password. An empty variable often comes from a
+	// secret that is absent, so it must not make a plaintext key.
+	configuredPassword := encryption.LegacyMasterPassword
+	password := configuredPassword.Bytes()
+	if len(password) == 0 {
+		configuredPassword = runtimeconfig.SecretValue{}
+	}
+	vaultcrypto.WipeBytes(password)
+	// Read the stdin line of a new database here, to know if it is empty.
+	emptyLine := false
+	if passwordStdin && !configuredPassword.IsSet() {
+		record, err := db.GetMasterKeyRecord(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if record == nil {
+			line, err := readPasswordFromStdin()
+			if err != nil {
+				return nil, err
+			}
+			passwordStdin, emptyLine = false, len(line) == 0
+			if !emptyLine {
+				configuredPassword = runtimeconfig.NewSecretValue(line)
+			}
+			vaultcrypto.WipeBytes(line)
+		}
+	}
+	// --password-stdin and a password are explicit requests for the password
+	// path. A terminal can ask for one.
+	if !passwordStdin && !configuredPassword.IsSet() && (emptyLine || !term.IsTerminal(int(os.Stdin.Fd()))) {
 		if err := setupKeyWithProvider(ctx, db, persistence, wrappers, encryption.PrimaryWrapper, binding); err != nil {
 			return nil, fmt.Errorf("first key setup with the configured wrapper: %w", err)
 		}
@@ -105,7 +132,7 @@ func unlockOrSetupWithWrapperSet(cmd *cobra.Command, db store.Store, passwordStd
 		return nil, err
 	}
 
-	masterKey, err := unlockOrSetup(cmd, db, passwordStdin, encryption.LegacyMasterPassword)
+	masterKey, err := unlockOrSetup(cmd, db, passwordStdin, configuredPassword)
 	if err != nil {
 		return nil, err
 	}

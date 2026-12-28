@@ -3,8 +3,10 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"strings"
+	"syscall"
 
 	"github.com/Infisical/agent-vault/internal/fleetconfig"
 	"github.com/Infisical/agent-vault/internal/fleetplan"
@@ -40,6 +42,32 @@ func (p startFleetProviders) Fetch(ctx context.Context, name string, reference s
 	return p.registry.FetchReference(ctx, name, reference)
 }
 
+// readFleetFile opens the file one time and reads a regular file of a limited
+// size. The non-blocking open returns at once for a pipe.
+func readFleetFile(path string) ([]byte, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // the operator sets this path
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	tooLarge := fmt.Errorf("must be a regular file, not larger than %d bytes", maxFleetStartFileBytes)
+	if !info.Mode().IsRegular() || info.Size() > maxFleetStartFileBytes {
+		return nil, tooLarge
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxFleetStartFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxFleetStartFileBytes {
+		return nil, tooLarge
+	}
+	return data, nil
+}
+
 // applyFleetOnStart applies the fleet file at path. An empty path does nothing.
 // The caller must not open a listener before this function returns.
 func applyFleetOnStart(ctx context.Context, srv *server.Server, path string) error {
@@ -62,14 +90,11 @@ func loadFleetOnStart(ctx context.Context, srv *server.Server, path string) erro
 	if registry != nil {
 		options.Providers = registry
 	}
-	info, err := os.Stat(path)
+	data, err := readFleetFile(path)
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() || info.Size() > maxFleetStartFileBytes {
-		return fmt.Errorf("must be a regular file, not larger than %d bytes", maxFleetStartFileBytes)
-	}
-	manifest, err := fleetconfig.LoadFiles([]string{path}, options)
+	manifest, err := fleetconfig.Load(path, data, options)
 	if err != nil {
 		return err
 	}

@@ -111,6 +111,8 @@ func resolvedServerOptions(cfg runtimeconfig.Runtime) server.RuntimeOptions {
 		TrustedProxies:     parseNetworkList(cfg.Proxy.TrustedProxies, "proxy.trusted_proxies"),
 		AuthMode:           cfg.Auth.Mode,
 		MetricsEnabled:     cfg.Telemetry.MetricsEnabled,
+
+		CloseFirstRegistration: cfg.Fleet.ApplyOnStart != "",
 	}
 }
 

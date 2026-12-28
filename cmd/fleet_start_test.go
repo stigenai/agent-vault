@@ -476,7 +476,7 @@ func TestFleetApplyOnStart(t *testing.T) {
 		t.Fatalf("FetchSecret after restart = %q", got)
 	}
 
-	// The first registration still gives the instance owner.
+	// With the fleet load, no person claims the instance over HTTP.
 	response, err := http.Post("http://"+second.httpAddr+"/v1/auth/register", "application/json",
 		strings.NewReader(`{"email":"first@example.com","password":"long-enough-password"}`))
 	if err != nil {
@@ -484,7 +484,7 @@ func TestFleetApplyOnStart(t *testing.T) {
 	}
 	defer func() { _ = response.Body.Close() }()
 	body, _ := io.ReadAll(response.Body)
-	if !strings.Contains(string(body), `"role":"owner"`) {
+	if response.StatusCode != http.StatusForbidden || !strings.Contains(string(body), "apply_on_start") {
 		t.Fatalf("first registration: %d %s", response.StatusCode, body)
 	}
 }
@@ -590,5 +590,32 @@ func TestFleetApplyOnStartPostgresReplicas(t *testing.T) {
 	}
 	if applied != 1 {
 		t.Fatalf("replicas that applied = %d\n%s\n%s", applied, replicas[0].output, replicas[1].output)
+	}
+}
+
+// The fleet file is opened one time. A pipe must not stop the start.
+func TestReadFleetFile(t *testing.T) {
+	dir := t.TempDir()
+	pipe := filepath.Join(dir, "pipe")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	small := filepath.Join(dir, "small")
+	large := filepath.Join(dir, "large")
+	if err := os.WriteFile(small, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(small, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(large, bytes.Repeat([]byte("#"), maxFleetStartFileBytes+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for path, ok := range map[string]bool{small: true, link: true, pipe: false, large: false, dir: false} {
+		data, err := readFleetFile(path)
+		if ok != (err == nil) || ok && string(data) != "x" {
+			t.Fatalf("readFleetFile(%s) = %q, %v", filepath.Base(path), data, err)
+		}
 	}
 }

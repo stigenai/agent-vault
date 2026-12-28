@@ -110,6 +110,9 @@ type Server struct {
 	telemetry        *telemetry.Telemetry
 	metrics          *observability.Registry
 	metricsIdentity  *workloadidentity.Source
+
+	// closeFirstRegistration: see RuntimeOptions.
+	closeFirstRegistration bool
 }
 
 type readinessCheck struct {
@@ -880,6 +883,10 @@ type RuntimeOptions struct {
 	TLSConfig      *tls.Config
 	AuthMode       string
 	MetricsEnabled bool
+	// CloseFirstRegistration refuses the registration of the first owner over
+	// HTTP. The server sets it when it loads a fleet file at start, because an
+	// anonymous person must not get the owner role and read the loaded values.
+	CloseFirstRegistration bool
 }
 
 func New(addr string, store Store, encKey []byte, notifier *notify.Notifier, initialized bool, baseURL string, logger *slog.Logger) *Server {
@@ -931,6 +938,8 @@ func NewWithRuntime(addr string, store Store, encKey []byte, notifier *notify.No
 		trustedProxyCIDRs: append([]net.IPNet(nil), opts.TrustedProxies...),
 		tlsConfig:         opts.TLSConfig,
 		authMode:          opts.AuthMode,
+
+		closeFirstRegistration: opts.CloseFirstRegistration,
 		logSink:           requestlog.Nop{},
 		oauthRefresher:    oauth.NewRefresher(),
 	}

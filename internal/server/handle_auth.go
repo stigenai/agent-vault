@@ -64,6 +64,11 @@ func (s *Server) generateAndSendVerificationCode(ctx context.Context, email stri
 	return emailSent, nil
 }
 
+// firstRegistrationClosed tells the ways to make an owner that stay open.
+const firstRegistrationClosed = "Registration of the first owner over HTTP is closed because fleet.apply_on_start is set. " +
+	"In SPIFFE mode, set auth.bootstrap_owner_ids. " +
+	"In legacy or hybrid mode, start the server one time in a terminal without fleet.apply_on_start and create the owner at the prompt."
+
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Email       string `json:"email"`
@@ -86,7 +91,11 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
 	// Check domain and invite-only restrictions (skip for first user — owner can set any email).
-	userCount, _ := s.store.CountUsers(ctx)
+	userCount, err := s.store.CountUsers(ctx)
+	if s.closeFirstRegistration && (err != nil || userCount == 0) {
+		jsonError(w, http.StatusForbidden, firstRegistrationClosed)
+		return
+	}
 	if userCount > 0 {
 		if msg := s.checkEmailDomain(ctx, req.Email); msg != "" {
 			jsonError(w, http.StatusForbidden, msg)
@@ -147,7 +156,11 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	if defaultVault != nil {
 		defaultVaultID = defaultVault.ID
 	}
-	user, err := s.store.RegisterFirstUser(ctx, req.Email, hash, salt, defaultVaultID, kdfParams.Time, kdfParams.Memory, kdfParams.Threads)
+	var user *store.User
+	err = store.ErrNotFirstUser
+	if !s.closeFirstRegistration {
+		user, err = s.store.RegisterFirstUser(ctx, req.Email, hash, salt, defaultVaultID, kdfParams.Time, kdfParams.Memory, kdfParams.Threads)
+	}
 	if err == nil {
 		// First user: owner created successfully.
 		s.initialized = true

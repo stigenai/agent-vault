@@ -31,8 +31,8 @@ func (s *Server) SecretProviderRegistry() *secretprovider.Registry { return s.se
 // adoption and no prune. It must run before Start. resolve returns the values
 // for the imports that the plan creates or updates; ReconcileFleet wipes them.
 //
-// The load never creates or changes an agent with the instance owner role,
-// because it has no owner that approves it.
+// The load never gives the instance owner role and never changes an agent that
+// has it, because it has no owner that approves it.
 func (s *Server) ReconcileFleet(ctx context.Context, manifest *fleetconfig.Manifest,
 	resolve func(*fleetplan.Plan) ([]FleetImport, error)) error {
 	unlock, err := s.store.LockVault(ctx, fleetStartLock)
@@ -56,14 +56,23 @@ func (s *Server) ReconcileFleet(ctx context.Context, manifest *fleetconfig.Manif
 		}
 		return fmt.Errorf("plan is blocked by unmet prerequisites: %s", strings.Join(blocked, "; "))
 	}
+	agents, err := s.store.ListAllAgents(ctx)
+	if err != nil {
+		return fmt.Errorf("list agents: %w", err)
+	}
+	isOwner := make(map[string]bool, len(agents))
+	for _, agent := range agents {
+		isOwner[agent.Name] = agent.Role == "owner"
+	}
 	for _, operation := range plan.Operations {
 		if operation.Resource.Kind != store.ManagedResourceAgent || operation.Action == fleetplan.ActionNoop ||
 			operation.Action == fleetplan.ActionRetain {
 			continue
 		}
-		if agent, ok := desiredAgent(manifest, operation.Resource.Name); ok && agent.Role == "owner" {
-			return fmt.Errorf("agent %q: the load at server start cannot give the instance owner role; "+
-				`an owner must run "config apply"`, agent.Name)
+		desired, ok := desiredAgent(manifest, operation.Resource.Name)
+		if isOwner[operation.Resource.Name] || ok && desired.Role == "owner" {
+			return fmt.Errorf("agent %q: the load at server start cannot give or change the instance owner role; "+
+				`an owner must run "config apply"`, operation.Resource.Name)
 		}
 	}
 

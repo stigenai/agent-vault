@@ -128,7 +128,9 @@ When `encryption.wrappers` is non-empty, `primary_wrapper` is required and must 
 
 Startup uses only the persisted provider primary and fails closed when it is unavailable. Changing `primary_wrapper` performs verified add-before-retire rotation when both old and new wrappers remain in TOML. The age private identity is never accepted in runtime configuration. See [Encryption key recovery](/self-hosting/key-recovery) for the explicit, owner-authorized recovery procedure.
 
-Consider an empty database, no master password and no terminal. In that case the server makes the data key with no question. It stores only the wrapping of `primary_wrapper`, and writes no key before the provider wraps and unwraps it. If the provider is not available, the start fails. With a master password, or with `--password-stdin`, the start is as before.
+Consider an empty database, no master password and no terminal. In that case the server makes the data key with no question. It stores only the wrapping of `primary_wrapper`, and writes no key before the provider wraps and unwraps it. If the provider is not available, the start fails. An empty password variable, or an empty line with `--password-stdin`, is no password. With a password, the start is as before.
+
+The server makes this key only if no encrypted value exists. It examines the database and, with SQLite, the CA key in `~/.agent-vault/ca`. If the key rows are lost and encrypted values exist, the start fails. Restore the rows of `master_key` and `dek_wrappings` from a backup. Do not delete the encrypted values.
 
 ### External secret providers
 
@@ -310,12 +312,24 @@ The load has the same meaning as `agent-vault config apply --yes`: it does not a
 - If the load fails, the server stops with a non-zero exit status, as for a configuration error. The log names the entry and the cause.
 - On PostgreSQL, replicas that start together apply the file one at a time.
 - Provider imports and references use the `secret_providers` of this configuration. `env://` and `file://` imports are read from the server host. `stdin://` imports are refused.
-- The load does not create a user, a session or a token. The first account that registers becomes the owner, as usual. The audit log uses the actor `system:fleet-apply-on-start`.
-- The load does not create or change an agent with the instance role `owner`. An owner must do that with `config apply`.
+- The load does not create a user, a session or a token. The audit log uses the actor `system:fleet-apply-on-start`.
+- The load does not give the instance role `owner`, and it does not change an agent that has that role. An owner must do that with `config apply`.
 - A resource that exists and has no manager blocks the load. This includes the built-in `default` vault. Do not put such a resource in the file, or adopt it first with `agent-vault config apply --adopt`.
 - The file must be a regular file of 1 MiB or less. A symbolic link to such a file is permitted.
 - With `server.detach`, the parent process waits 3 seconds for the server. If the load takes longer, the parent reports that the server did not respond, although the server can still start.
-- With this setting, the server does not ask for an owner account on a terminal. Register the first account after the server starts.
+- With this setting, the server does not ask for an owner account on a terminal.
+- With this setting, `POST /v1/auth/register` refuses the first account in each `auth.mode`. An anonymous person must not get the owner role and read the loaded values.
+
+### The first owner
+
+With this setting, you can make the first owner in these ways only:
+
+| `auth.mode` | How to make the first owner |
+|---|---|
+| `spiffe` | Set `auth.bootstrap_owner_ids`. The server claims these owners before it loads the file. |
+| `legacy` or `hybrid` | Start the server one time in a terminal without `fleet.apply_on_start`. The server asks for the owner account before it listens. Then set the setting. |
+
+In `legacy` and `hybrid` mode, there is no offline command that makes the first owner. If you have no terminal, make the owner before you set `fleet.apply_on_start`. While the setting is off and no owner exists, any person who can connect can register as the owner.
 
 A `reference` credential gets its value from the provider after the server starts. Until then, `/health/ready` reports `credential sources unavailable`, and the Substrate provider returns `Unavailable`.
 
