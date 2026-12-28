@@ -294,6 +294,12 @@ func openRecoveryRuntime(ctx context.Context, path string) (*recoveryRuntime, er
 		_ = db.Close()
 		return nil, err
 	}
+	// The exact domain must be in the list: a subdomain of a listed domain is not.
+	if !slices.Contains(cfg.Auth.TrustDomains, id.TrustDomain().IDString()) {
+		_ = source.Close()
+		_ = db.Close()
+		return nil, errors.New("key recovery requires a SPIFFE ID in a trust domain listed in auth.trust_domains")
+	}
 	agent, err := db.GetAgentBySPIFFEID(ctx, id.String())
 	if err != nil {
 		_ = source.Close()
