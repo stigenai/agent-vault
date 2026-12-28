@@ -123,8 +123,11 @@ func retirePasswordWrapping(ctx context.Context, db store.Store, wrappers map[st
 		if err != nil {
 			return false, err
 		}
-		if !slices.ContainsFunc(rows, func(row store.DEKWrappingRecord) bool { return row.Provider == ageProvider }) {
-			return false, fmt.Errorf("nothing was removed: no age-x25519 recovery wrapping is stored, so a lost %s key would make all values unreadable. The safe option is to add an age-x25519 wrapper to encryption.wrappers, start the server one time, and run this command again. To continue without it, add --allow-no-recovery", primary.Provider)
+		// Only a recipient that the configuration names now counts.
+		if !slices.ContainsFunc(rows, func(row store.DEKWrappingRecord) bool {
+			return row.Provider == ageProvider && wrapperForIdentity(wrappers, row.Provider, row.KeyID) != nil
+		}) {
+			return false, fmt.Errorf("nothing was removed: no age-x25519 recovery wrapping of a configured recipient is stored, so a lost %s key would make all values unreadable. The safe option is to add an age-x25519 wrapper to encryption.wrappers, start the server one time, and run this command again. To continue without it, add --allow-no-recovery", primary.Provider)
 		}
 	}
 	removed, err := persistence.RemovePasswordDEKWrapping(ctx, primary.ID, store.KeyRecoveryEvent{

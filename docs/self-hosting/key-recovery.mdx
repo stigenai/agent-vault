@@ -92,7 +92,7 @@ agent-vault owner key-recovery retire-password \
 
 The command never runs automatically.
 
-First add an `age-x25519` recovery wrapper to `encryption.wrappers` and start the server one time. After the removal, the provider wrapping and the recovery wrapping are the only ways to the DEK. If no recovery wrapping is stored, the command refuses. `--allow-no-recovery` removes the copy anyway. Then a lost provider key makes all values unreadable.
+First add an `age-x25519` recovery wrapper to `encryption.wrappers` and start the server one time. After the removal, the provider wrapping and the recovery wrapping are the only ways to the DEK. The command counts only a recovery wrapping whose recipient is in the config file now. If there is none, it refuses. `--allow-no-recovery` removes the copy anyway. Then a lost provider key makes all values unreadable.
 
 Before you run it, read these limits:
 
@@ -113,7 +113,7 @@ The `master-password set`, `change`, and `remove` commands refuse to run while a
 The command removes the copy from the live database only.
 
 - **Backups.** Each backup from before the command still contains the password-wrapped copy. Delete those backups or re-encrypt them. This includes the `<database>.backup-<time>` files that `install.sh` makes at each upgrade.
-- **SQLite.** The command rebuilds the database file and truncates the WAL file. The rebuild needs free disk space and memory of about the database size. If a step fails, the command names the cause. Correct it and run the command again. The command cannot erase old disk blocks, file system snapshots, or volume snapshots.
+- **SQLite.** The command rebuilds the database file and truncates the WAL file. The rebuild needs free disk space of about the database size. Its peak memory use is two to four times that size: it was 222 MB for a 60 MB database and 888 MB for a 400 MB database. Set the memory limit of the pod to permit this. If a step fails, the command names the cause. Correct it and run the command again. The command cannot erase old disk blocks, file system snapshots, or volume snapshots.
 - **PostgreSQL.** The old row version stays in the data files until `VACUUM` removes it, and `VACUUM` does not erase the bytes immediately. WAL files, WAL archives, replicas, and backups can also contain the old value. Delete or re-encrypt archives and backups according to your retention policy.
 
 This command does not change the DEK. If a person possibly has both the old password and an old copy of the database, replace the stored values at their sources.

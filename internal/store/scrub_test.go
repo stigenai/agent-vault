@@ -3,6 +3,8 @@ package store
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,8 +30,15 @@ func TestScrubTruncatesWALWhenVacuumFails(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	vacuumStatement = `VACUUM INTO '/no/such/directory/x.db'`
-	defer func() { vacuumStatement = `VACUUM` }()
+	original := runVacuum
+	defer func() { runVacuum = original }()
+	runVacuum = func(context.Context, *sql.Conn) error {
+		// A kill at this point must leave no removed bytes in the WAL.
+		if data, err := os.ReadFile(path + "-wal"); err != nil || bytes.Contains(data, marker) {
+			t.Errorf("removed bytes are in the WAL when the rebuild starts: %v", err)
+		}
+		return errors.New("disk full")
+	}
 	err = s.ScrubDeletedData(ctx)
 	if err == nil || !strings.Contains(err.Error(), "vacuuming database") {
 		t.Fatalf("err = %v", err)

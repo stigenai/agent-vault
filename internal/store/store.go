@@ -220,6 +220,7 @@ type KeyRecoveryStore interface {
 	KeyWrappingStore
 	PromoteDEKWrappingWithRecoveryAudit(context.Context, string, KeyRecoveryEvent) error
 	ListKeyRecoveryEvents(context.Context, int) ([]KeyRecoveryEvent, error)
+	RecordKeyRecoveryEvent(context.Context, KeyRecoveryEvent) error
 	RemovePasswordDEKWrapping(context.Context, string, KeyRecoveryEvent) (bool, error)
 	ScrubDeletedData(context.Context) error
 }

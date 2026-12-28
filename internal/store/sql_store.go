@@ -2324,16 +2324,23 @@ func (s *SQLStore) scrubAfterKeyRemoval(ctx context.Context, removed bool) {
 	}
 }
 
-// vacuumStatement is a variable so that a test can make the rebuild fail.
-var vacuumStatement = `VACUUM`
+// runVacuum is a variable so that a test can look at the files and make the
+// rebuild fail.
+var runVacuum = func(ctx context.Context, conn *sql.Conn) error {
+	_, err := conn.ExecContext(ctx, `VACUUM`)
+	return err
+}
 
 // ScrubDeletedData removes the bytes of deleted values from the SQLite database
-// file and WAL file. It does nothing for PostgreSQL. The WAL truncation also
-// runs when the rebuild fails.
+// file and WAL file. It does nothing for PostgreSQL. The WAL truncation runs
+// before the rebuild, so that a kill during the rebuild leaves no removed bytes
+// in the WAL, and after it, also when the rebuild fails.
 func (s *SQLStore) ScrubDeletedData(ctx context.Context) error {
 	if s.dialect.Name() != "sqlite" {
 		return nil
 	}
+	// The second truncation reports a failure.
+	_ = s.TruncateWAL(ctx)
 	return errors.Join(s.vacuum(ctx), s.TruncateWAL(ctx))
 }
 
@@ -2349,8 +2356,8 @@ func (s *SQLStore) vacuum(ctx context.Context) error {
 		return fmt.Errorf("vacuuming database: %w", err)
 	}
 	defer func() { _, _ = conn.ExecContext(ctx, `PRAGMA temp_store = DEFAULT`) }()
-	if _, err := conn.ExecContext(ctx, vacuumStatement); err != nil {
-		return fmt.Errorf("vacuuming database (old free pages can still hold the bytes; it needs free disk space and memory of about the database size): %w", err)
+	if err := runVacuum(ctx, conn); err != nil {
+		return fmt.Errorf("vacuuming database (old free pages can still hold the bytes; it needs free disk space of about the database size and memory of two to four times that size): %w", err)
 	}
 	return nil
 }
@@ -2436,6 +2443,19 @@ func (s *SQLStore) authorizeKeyActorTx(ctx context.Context, tx *sql.Tx, event Ke
 		return fmt.Errorf("recovery actor is not an active SPIFFE instance owner")
 	}
 	return nil
+}
+
+// RecordKeyRecoveryEvent writes one audit event on its own.
+func (s *SQLStore) RecordKeyRecoveryEvent(ctx context.Context, event KeyRecoveryEvent) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("beginning key audit: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := s.insertKeyRecoveryEventTx(ctx, tx, event); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *SQLStore) insertKeyRecoveryEventTx(ctx context.Context, tx *sql.Tx, event KeyRecoveryEvent) error {

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 
@@ -43,7 +44,74 @@ func unlockOrSetupWithConfiguredWrappers(
 	return unlockOrSetupWithWrapperSet(cmd, db, passwordStdin, encryption, wrappers)
 }
 
+// serverStartActor is the actor of an audit event that a server start writes.
+const serverStartActor = "server-start"
+
+// unlockOrSetupWithWrapperSet unlocks, then reports each wrapper row that the
+// start stored or changed, also when the start failed after the change.
 func unlockOrSetupWithWrapperSet(cmd *cobra.Command, db store.Store, passwordStdin bool, encryption runtimeconfig.Encryption, wrappers map[string]keywrap.KeyWrapper) (*auth.MasterKey, error) {
+	persistence, ok := db.(store.KeyRecoveryStore)
+	if !ok {
+		return nil, errors.New("configured DEK wrappers require wrapping-capable storage")
+	}
+	ctx := commandContext(cmd)
+	before, err := persistence.ListDEKWrappings(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	masterKey, err := unlockWithWrappers(cmd, db, passwordStdin, encryption, wrappers)
+	reportWrappingChanges(ctx, cmd.ErrOrStderr(), persistence, wrappers, before)
+	return masterKey, err
+}
+
+func reportWrappingChanges(ctx context.Context, out io.Writer, persistence store.KeyRecoveryStore, wrappers map[string]keywrap.KeyWrapper, before []store.DEKWrappingRecord) {
+	after, err := persistence.ListDEKWrappings(ctx, true)
+	if err != nil {
+		fmt.Fprintf(out, "warning: cannot report encryption wrapper changes: %v\n", err)
+		return
+	}
+	var oldPrimary, primary store.DEKWrappingRecord
+	status := make(map[string]string, len(before))
+	for _, row := range before {
+		status[row.ID] = row.Status
+		if row.Status == store.DEKWrappingPrimary {
+			oldPrimary = row
+		}
+	}
+	for _, row := range after {
+		if row.Status == store.DEKWrappingPrimary {
+			primary = row
+		}
+	}
+	for _, row := range after {
+		if status[row.ID] == row.Status {
+			continue
+		}
+		name := "(not configured)"
+		for configured, wrapper := range wrappers {
+			if wrapper.Identity() == (keywrap.Identity{Provider: row.Provider, KeyID: row.KeyID}) {
+				name = configured
+			}
+		}
+		fmt.Fprintf(out, "encryption wrapper stored or changed: name=%q kind=%s key=%s status=%s\n", name, row.Provider, row.KeyID, row.Status)
+		// The event uses the key recovery history: the changed row takes the
+		// place of the recovery wrapper. A new primary shows the old one there.
+		changed := row
+		if row.ID == primary.ID && oldPrimary.ID != "" {
+			changed = oldPrimary
+		}
+		if err := persistence.RecordKeyRecoveryEvent(ctx, store.KeyRecoveryEvent{
+			ActorID: serverStartActor, ActorSPIFFEID: serverStartActor,
+			RecoveryWrappingID: changed.ID, RecoveryProvider: changed.Provider, RecoveryKeyID: changed.KeyID,
+			NewPrimaryWrappingID: primary.ID, NewPrimaryProvider: primary.Provider,
+			NewPrimaryKeyID: primary.KeyID, NewPrimaryKeyVersion: primary.KeyVersion,
+		}); err != nil {
+			fmt.Fprintf(out, "warning: cannot write the audit event: %v\n", err)
+		}
+	}
+}
+
+func unlockWithWrappers(cmd *cobra.Command, db store.Store, passwordStdin bool, encryption runtimeconfig.Encryption, wrappers map[string]keywrap.KeyWrapper) (*auth.MasterKey, error) {
 	ctx := cmd.Context()
 	if ctx == nil {
 		ctx = context.Background()
@@ -106,16 +174,7 @@ func unlockOrSetupWithWrapperSet(cmd *cobra.Command, db store.Store, passwordStd
 		return nil, err
 	}
 
-	record, err := db.GetMasterKeyRecord(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var masterKey *auth.MasterKey
-	if record == nil {
-		masterKey, err = setupForProvider(db, passwordStdin, encryption.LegacyMasterPassword)
-	} else {
-		masterKey, err = unlockOrSetup(cmd, db, passwordStdin, encryption.LegacyMasterPassword)
-	}
+	masterKey, err := unlockOrSetup(cmd, noNewPasswordCopy{db}, passwordStdin, encryption.LegacyMasterPassword)
 	if err != nil {
 		return nil, err
 	}
@@ -135,31 +194,15 @@ func unlockOrSetupWithWrapperSet(cmd *cobra.Command, db store.Store, passwordStd
 	return masterKey, nil
 }
 
-// setupForProvider is the first start with a provider wrapper. It must not make
-// a password copy of the DEK, so it refuses a master password. It gets the
-// password from the same sources as unlockOrSetup.
-func setupForProvider(db store.Store, passwordStdin bool, configured runtimeconfig.SecretValue) (*auth.MasterKey, error) {
-	var password []byte
-	var err error
-	switch {
-	case configured.IsSet():
-		password = configured.Bytes()
-	case passwordStdin:
-		password, err = readPasswordFromStdin()
-	default:
-		password, err = promptNewPassword(
-			"Enter master password (leave empty for passwordless): ",
-			"Confirm master password: ",
-		)
+// noNewPasswordCopy refuses the first write of a password copy of the DEK. A new
+// instance with a provider wrapper takes no master password.
+type noNewPasswordCopy struct{ store.Store }
+
+func (db noNewPasswordCopy) SetMasterKeyRecord(ctx context.Context, record *store.MasterKeyRecord) error {
+	if record.DEKCiphertext != nil {
+		return errors.New("a new instance with a provider wrapper takes no master password, because the password would keep a second copy of the encryption key: remove the master password and start again")
 	}
-	if err != nil {
-		return nil, fmt.Errorf("password input: %w", err)
-	}
-	if len(password) > 0 {
-		vaultcrypto.WipeBytes(password)
-		return nil, errors.New("a new instance with a provider wrapper takes no master password, because the password would keep a second copy of the encryption key: remove the master password and start again")
-	}
-	return setupMasterKey(db, nil)
+	return db.Store.SetMasterKeyRecord(ctx, record)
 }
 
 // addMissingRecoveryWrappings stores each configured age wrapper that was added

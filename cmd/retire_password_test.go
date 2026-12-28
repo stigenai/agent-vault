@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -232,7 +233,7 @@ func TestRetirePasswordWrapping(t *testing.T) {
 	if err != nil || !passwordWrappingRemoved(record) {
 		t.Fatalf("a password wrapping came back: %v", err)
 	}
-	events, err := db.ListKeyRecoveryEvents(ctx, 10)
+	events, err := ownerEvents(ctx, db)
 	if err != nil || len(events) != 1 || events[0].ActorSPIFFEID != testOwnerSPIFFEID ||
 		events[0].RecoveryProvider != "password" || events[0].NewPrimaryKeyID != "opaque" {
 		t.Fatalf("events = %#v, %v", events, err)
@@ -294,7 +295,7 @@ func TestRetirePasswordWrappingRefuses(t *testing.T) {
 			if err := startWith(db, nil, nil); err != nil {
 				t.Fatalf("password copy was changed: %v", err)
 			}
-			if events, err := db.ListKeyRecoveryEvents(ctx, 10); err != nil || len(events) != 0 {
+			if events, err := ownerEvents(ctx, db); err != nil || len(events) != 0 {
 				t.Fatalf("events = %#v, %v", events, err)
 			}
 		})
@@ -383,12 +384,20 @@ func TestFirstStartWithProviderWritesNoPasswordCopy(t *testing.T) {
 		}
 	})
 
-	t.Run("a typed password is refused", func(t *testing.T) {
+	t.Run("a password from standard input is refused", func(t *testing.T) {
 		db := open(t)
-		original := promptNewPassword
-		defer func() { promptNewPassword = original }()
-		promptNewPassword = func(string, string) ([]byte, error) { return []byte("typed-password"), nil }
-		_, err := unlockOrSetupWithWrapperSet(&cobra.Command{}, db, false,
+		reader, writer, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		original := os.Stdin
+		defer func() { os.Stdin = original }()
+		os.Stdin = reader
+		if _, err := writer.WriteString("typed-password\n"); err != nil {
+			t.Fatal(err)
+		}
+		_ = writer.Close()
+		_, err = unlockOrSetupWithWrapperSet(&cobra.Command{}, db, true,
 			runtimeconfig.Encryption{PrimaryWrapper: "kms"}, wrappers)
 		if err == nil || !strings.Contains(err.Error(), "remove the master password") {
 			t.Fatalf("err = %v", err)
@@ -444,4 +453,10 @@ func TestRetirePasswordWrappingRemovesPlaintextCopy(t *testing.T) {
 	if found := databaseFilesContain(t, path, dek); len(found) > 0 {
 		t.Fatalf("plain copy remains in %v", found)
 	}
+}
+
+// ownerEvents are the audit events that a person caused.
+func ownerEvents(ctx context.Context, db store.KeyRecoveryStore) ([]store.KeyRecoveryEvent, error) {
+	events, err := db.ListKeyRecoveryEvents(ctx, 20)
+	return slices.DeleteFunc(events, func(event store.KeyRecoveryEvent) bool { return event.ActorID == serverStartActor }), err
 }
