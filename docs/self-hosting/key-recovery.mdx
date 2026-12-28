@@ -80,6 +80,36 @@ agent-vault owner key-recovery history \
 
 The history contains only timestamps, actor SPIFFE IDs, public provider/key identifiers, versions, and wrapping row IDs. It contains no private identity, DEK, provider token, ciphertext, or database credential.
 
+## Remove the password wrapping
+
+A change from a master password to a provider wrapper keeps the password-wrapped copy of the DEK in the database. A person who has the old password and a copy of the database can still decrypt each value. Remove the copy when you no longer need a rollback:
+
+```bash
+agent-vault owner key-recovery retire-password \
+  --config /etc/agent-vault/server.toml \
+  --confirm-retire
+```
+
+The command never runs automatically. Before you run it, read these limits:
+
+- You cannot then start the server with only the master password. A rollback to a version or a configuration that has no provider wrapper does not work.
+- A provider wrapper must be primary. The command unwraps the DEK with that provider and verifies it before it removes the copy. If another process changes the primary, the command removes nothing.
+- The CLI needs the same access as for recovery: the database, the server TOML, the provider, and an SVID of an active instance owner.
+- `key-recovery history` shows the removal with the recovery wrapper `password/removed`.
+- A second run removes nothing and records nothing.
+
+Remove `AGENT_VAULT_MASTER_PASSWORD` (or `encryption.legacy_master_password`) from your configuration after the command. The server ignores the password and prints a warning. The `master-password` commands refuse to run.
+
+### Old copies of the database
+
+The command removes the copy from the live database only.
+
+- **Backups.** Each backup from before the command still contains the password-wrapped copy. Delete those backups or re-encrypt them.
+- **SQLite.** The command rebuilds the database file and truncates the WAL file. If another process uses the database, the command tells you. Stop the server and run the command again. The command cannot erase old disk blocks, file system snapshots, or volume snapshots.
+- **PostgreSQL.** The old row version stays in the data files until `VACUUM` removes it, and `VACUUM` does not erase the bytes immediately. WAL files, WAL archives, replicas, and backups can also contain the old value. Delete or re-encrypt archives and backups according to your retention policy.
+
+This command does not change the DEK. If a person possibly has both the old password and an old copy of the database, replace the stored values at their sources.
+
 ## Return to service
 
 1. Remove the private age identity volume from the pod and delete the recovery pod.

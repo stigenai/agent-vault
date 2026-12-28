@@ -219,6 +219,8 @@ type KeyRecoveryStore interface {
 	KeyWrappingStore
 	PromoteDEKWrappingWithRecoveryAudit(context.Context, string, KeyRecoveryEvent) error
 	ListKeyRecoveryEvents(context.Context, int) ([]KeyRecoveryEvent, error)
+	RemovePasswordDEKWrapping(context.Context, string, KeyRecoveryEvent) (bool, error)
+	ScrubDeletedData(context.Context) error
 }
 
 // Session represents an authenticated session.

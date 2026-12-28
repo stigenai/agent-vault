@@ -81,6 +81,9 @@ func unlockOrSetupWithWrapperSet(cmd *cobra.Command, db store.Store, passwordStd
 		if err != nil {
 			return nil, err
 		}
+		if passwordWrappingRemoved(record) && encryption.LegacyMasterPassword.IsSet() {
+			fmt.Fprintln(cmd.ErrOrStderr(), "warning: a master password is set, but the password wrapping of the encryption key was removed. The password has no effect. Remove it from the configuration.")
+		}
 		if currentWrapper.Identity() != primaryWrapper.Identity() {
 			if _, err := keywrap.EnsurePrimary(ctx, persistence, primaryWrapper, masterKey.Key(), binding); err != nil {
 				masterKey.Wipe()

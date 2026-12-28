@@ -41,6 +41,9 @@ var masterPasswordSetCmd = &cobra.Command{
 		if record == nil {
 			return fmt.Errorf("no master key record found — run 'agent-vault server' first")
 		}
+		if passwordWrappingRemoved(record) {
+			return errPasswordWrappingRemoved
+		}
 		if record.DEKPlaintext == nil {
 			return fmt.Errorf("instance already has a master password — use 'agent-vault master-password change' instead")
 		}
@@ -113,6 +116,9 @@ var masterPasswordChangeCmd = &cobra.Command{
 		}
 		if record == nil {
 			return fmt.Errorf("no master key record found — run 'agent-vault server' first")
+		}
+		if passwordWrappingRemoved(record) {
+			return errPasswordWrappingRemoved
 		}
 		if record.DEKCiphertext == nil {
 			return fmt.Errorf("instance has no master password — use 'agent-vault master-password set' instead")
@@ -191,6 +197,9 @@ var masterPasswordRemoveCmd = &cobra.Command{
 		}
 		if record == nil {
 			return fmt.Errorf("no master key record found — run 'agent-vault server' first")
+		}
+		if passwordWrappingRemoved(record) {
+			return errPasswordWrappingRemoved
 		}
 		if record.DEKCiphertext == nil {
 			return fmt.Errorf("instance already has no master password")

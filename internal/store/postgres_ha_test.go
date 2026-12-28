@@ -500,3 +500,59 @@ func TestPostgresHARefreshClaimsSurviveConnectionLoss(t *testing.T) {
 		}
 	}
 }
+
+func TestPostgresHARemovePasswordDEKWrapping(t *testing.T) {
+	ctx := context.Background()
+	database := newPostgresHATestDatabase(t)
+	s := database.openReplicas(t, 1)[0]
+	t.Cleanup(func() { closePostgresHAStores([]*SQLStore{s}) })
+
+	if err := s.SetMasterKeyRecord(ctx, &MasterKeyRecord{
+		Sentinel: []byte("s"), SentinelNonce: []byte("n"),
+		DEKCiphertext: []byte("wrapped-by-password"), DEKNonce: []byte("n"), Salt: []byte("salt"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const owner = "spiffe://cluster.example/ns/operators/sa/owner"
+	if _, err := s.BootstrapSPIFFEOwners(ctx, []string{owner}); err != nil {
+		t.Fatal(err)
+	}
+	actor, err := s.GetAgentBySPIFFEID(ctx, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapping := func(keyID string) *DEKWrappingRecord {
+		record := &DEKWrappingRecord{Provider: "test-kms", KeyID: keyID, WrappedDEK: []byte(keyID),
+			Status: DEKWrappingActive, VerifiedAt: time.Now().UTC()}
+		if err := s.InsertDEKWrapping(ctx, record); err != nil {
+			t.Fatal(err)
+		}
+		return record
+	}
+	old, current := wrapping("old"), wrapping("current")
+	if err := s.PromoteDEKWrapping(ctx, current.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	event := KeyRecoveryEvent{ActorID: actor.ID, ActorSPIFFEID: owner}
+
+	if removed, err := s.RemovePasswordDEKWrapping(ctx, old.ID, event); removed || err == nil {
+		t.Fatalf("removal with a stale primary = %v, %v", removed, err)
+	}
+	for _, want := range []bool{true, false} {
+		removed, err := s.RemovePasswordDEKWrapping(ctx, current.ID, event)
+		if err != nil || removed != want {
+			t.Fatalf("removed = %v, want %v: %v", removed, want, err)
+		}
+	}
+	record, err := s.GetMasterKeyRecord(ctx)
+	if err != nil || record.DEKCiphertext != nil || record.DEKPlaintext != nil || record.Salt != nil || record.KDFTime != nil {
+		t.Fatalf("password wrapping remains: %v", err)
+	}
+	events, err := s.ListKeyRecoveryEvents(ctx, 10)
+	if err != nil || len(events) != 1 || events[0].NewPrimaryKeyID != "current" {
+		t.Fatalf("events = %#v, %v", events, err)
+	}
+	if err := s.ScrubDeletedData(ctx); err != nil {
+		t.Fatal(err)
+	}
+}

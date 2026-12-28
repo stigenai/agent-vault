@@ -78,7 +78,7 @@ func Open(dbPath string) (*SQLStore, error) {
 	// window where the DB is world-readable (default umask is typically 0022).
 	oldUmask := syscall.Umask(0077)
 
-	dsn := dbPath + "?_pragma=journal_mode(wal)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(on)"
+	dsn := dbPath + "?_pragma=journal_mode(wal)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(on)&_pragma=secure_delete(on)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		syscall.Umask(oldUmask)
@@ -2257,11 +2257,128 @@ func (s *SQLStore) PromoteDEKWrapping(ctx context.Context, targetID string, clea
 		return fmt.Errorf("beginning DEK wrapping promotion: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := s.promoteDEKWrappingTx(ctx, tx, targetID, clearPlaintext); err != nil {
+	cleared, err := s.promoteDEKWrappingTx(ctx, tx, targetID, clearPlaintext)
+	if err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("committing DEK wrapping promotion: %w", err)
+	}
+	s.scrubAfterKeyRemoval(ctx, cleared)
+	return nil
+}
+
+// scrubAfterKeyRemoval is best effort: the promotion is committed already.
+func (s *SQLStore) scrubAfterKeyRemoval(ctx context.Context, removed bool) {
+	if !removed {
+		return
+	}
+	if err := s.ScrubDeletedData(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "[agent-vault] warning: the removed plaintext key can remain in the database files: %v\n", err)
+	}
+}
+
+// ScrubDeletedData removes the bytes of deleted values from the SQLite database
+// file and WAL file. It does nothing for PostgreSQL.
+func (s *SQLStore) ScrubDeletedData(ctx context.Context) error {
+	if s.dialect.Name() != "sqlite" {
+		return nil
+	}
+	if _, err := s.db.ExecContext(ctx, `VACUUM`); err != nil {
+		return fmt.Errorf("vacuuming database: %w", err)
+	}
+	var busy, logFrames, checkpointed int
+	if err := s.db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &logFrames, &checkpointed); err != nil {
+		return fmt.Errorf("truncating WAL: %w", err)
+	}
+	if busy != 0 {
+		return errors.New("truncating WAL: another process is using the database")
+	}
+	return nil
+}
+
+// RemovePasswordDEKWrapping removes the password-wrapped (and any plaintext)
+// copy of the DEK and records the event. In one transaction it confirms that
+// primaryID, the wrapping the caller verified, is still the primary. It returns
+// false, and records nothing, when there is no copy to remove.
+func (s *SQLStore) RemovePasswordDEKWrapping(ctx context.Context, primaryID string, event KeyRecoveryEvent) (bool, error) {
+	if event.ActorID == "" || event.ActorSPIFFEID == "" {
+		return false, fmt.Errorf("audit actor is required")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("beginning password wrapping removal: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := s.authorizeKeyActorTx(ctx, tx, event); err != nil {
+		return false, err
+	}
+	// The same lock that promotion takes.
+	var masterID int
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM master_key WHERE id = 1`+s.dialect.ForUpdateClause()).Scan(&masterID); err != nil {
+		return false, fmt.Errorf("locking master key: %w", err)
+	}
+	var provider, keyID, keyVersion string
+	err = tx.QueryRowContext(ctx, s.dialect.Rebind(
+		`SELECT provider, key_id, key_version FROM dek_wrappings WHERE id = ? AND master_key_id = 1 AND status = ?`),
+		primaryID, DEKWrappingPrimary).Scan(&provider, &keyID, &keyVersion)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, errors.New("the primary DEK wrapping changed; nothing was removed, run the command again")
+	}
+	if err != nil {
+		return false, fmt.Errorf("selecting primary DEK wrapping: %w", err)
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE master_key SET dek_ciphertext = NULL, dek_nonce = NULL,
+		dek_plaintext = NULL, salt = NULL, kdf_time = NULL, kdf_memory = NULL, kdf_threads = NULL
+		WHERE id = 1 AND (dek_ciphertext IS NOT NULL OR dek_plaintext IS NOT NULL)`)
+	if err != nil {
+		return false, fmt.Errorf("removing password wrapping: %w", err)
+	}
+	if n, err := result.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
+	// The audit uses the key recovery history. The removed wrapping takes the
+	// place of the recovery wrapper.
+	event.RecoveryProvider, event.RecoveryKeyID = "password", "removed"
+	event.NewPrimaryWrappingID = primaryID
+	event.NewPrimaryProvider, event.NewPrimaryKeyID, event.NewPrimaryKeyVersion = provider, keyID, keyVersion
+	if err := s.insertKeyRecoveryEventTx(ctx, tx, event); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("committing password wrapping removal: %w", err)
+	}
+	return true, nil
+}
+
+func (s *SQLStore) authorizeKeyActorTx(ctx context.Context, tx *sql.Tx, event KeyRecoveryEvent) error {
+	var actorSPIFFEID, actorRole, actorStatus string
+	if err := tx.QueryRowContext(ctx, s.dialect.Rebind(
+		`SELECT spiffe_id, role, status FROM agents WHERE id = ?`)+s.dialect.ForUpdateClause(),
+		event.ActorID).Scan(&actorSPIFFEID, &actorRole, &actorStatus); err != nil {
+		return fmt.Errorf("authorizing recovery actor: %w", err)
+	}
+	if actorSPIFFEID != event.ActorSPIFFEID || actorRole != "owner" || actorStatus != "active" {
+		return fmt.Errorf("recovery actor is not an active SPIFFE instance owner")
+	}
+	return nil
+}
+
+func (s *SQLStore) insertKeyRecoveryEventTx(ctx context.Context, tx *sql.Tx, event KeyRecoveryEvent) error {
+	if event.ID == "" {
+		event.ID = newUUID()
+	}
+	if event.CreatedAt.IsZero() {
+		event.CreatedAt = time.Now().UTC()
+	}
+	if _, err := tx.ExecContext(ctx, s.dialect.Rebind(`INSERT INTO key_recovery_events
+		(id, actor_id, actor_spiffe_id, recovery_wrapping_id, recovery_provider, recovery_key_id,
+		 new_primary_wrapping_id, new_primary_provider, new_primary_key_id, new_primary_key_version, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		event.ID, event.ActorID, event.ActorSPIFFEID, event.RecoveryWrappingID, event.RecoveryProvider, event.RecoveryKeyID,
+		event.NewPrimaryWrappingID, event.NewPrimaryProvider, event.NewPrimaryKeyID, event.NewPrimaryKeyVersion,
+		s.dialect.FormatTime(event.CreatedAt)); err != nil {
+		return fmt.Errorf("recording key recovery audit: %w", err)
 	}
 	return nil
 }
@@ -2278,16 +2395,11 @@ func (s *SQLStore) PromoteDEKWrappingWithRecoveryAudit(ctx context.Context, targ
 		return fmt.Errorf("beginning recovery promotion: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	var actorSPIFFEID, actorRole, actorStatus string
-	if err := tx.QueryRowContext(ctx, s.dialect.Rebind(
-		`SELECT spiffe_id, role, status FROM agents WHERE id = ?`)+s.dialect.ForUpdateClause(),
-		event.ActorID).Scan(&actorSPIFFEID, &actorRole, &actorStatus); err != nil {
-		return fmt.Errorf("authorizing recovery actor: %w", err)
+	if err := s.authorizeKeyActorTx(ctx, tx, event); err != nil {
+		return err
 	}
-	if actorSPIFFEID != event.ActorSPIFFEID || actorRole != "owner" || actorStatus != "active" {
-		return fmt.Errorf("recovery actor is not an active SPIFFE instance owner")
-	}
-	if err := s.promoteDEKWrappingTx(ctx, tx, targetID, true); err != nil {
+	cleared, err := s.promoteDEKWrappingTx(ctx, tx, targetID, true)
+	if err != nil {
 		return err
 	}
 	var recoveryProvider, recoveryKeyID string
@@ -2302,54 +2414,50 @@ func (s *SQLStore) PromoteDEKWrappingWithRecoveryAudit(ctx context.Context, targ
 		targetID).Scan(&targetProvider, &targetKeyID, &targetKeyVersion); err != nil {
 		return fmt.Errorf("selecting new primary for recovery audit: %w", err)
 	}
-	if event.ID == "" {
-		event.ID = newUUID()
-	}
-	if event.CreatedAt.IsZero() {
-		event.CreatedAt = time.Now().UTC()
-	}
-	if _, err := tx.ExecContext(ctx, s.dialect.Rebind(`INSERT INTO key_recovery_events
-		(id, actor_id, actor_spiffe_id, recovery_wrapping_id, recovery_provider, recovery_key_id,
-		 new_primary_wrapping_id, new_primary_provider, new_primary_key_id, new_primary_key_version, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
-		event.ID, event.ActorID, event.ActorSPIFFEID, event.RecoveryWrappingID, recoveryProvider, recoveryKeyID,
-		targetID, targetProvider, targetKeyID, targetKeyVersion, s.dialect.FormatTime(event.CreatedAt)); err != nil {
-		return fmt.Errorf("recording key recovery audit: %w", err)
+	event.NewPrimaryWrappingID = targetID
+	event.NewPrimaryProvider, event.NewPrimaryKeyID, event.NewPrimaryKeyVersion = targetProvider, targetKeyID, targetKeyVersion
+	event.RecoveryProvider, event.RecoveryKeyID = recoveryProvider, recoveryKeyID
+	if err := s.insertKeyRecoveryEventTx(ctx, tx, event); err != nil {
+		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("committing recovery promotion: %w", err)
 	}
+	s.scrubAfterKeyRemoval(ctx, cleared)
 	return nil
 }
 
-func (s *SQLStore) promoteDEKWrappingTx(ctx context.Context, tx *sql.Tx, targetID string, clearPlaintext bool) error {
+func (s *SQLStore) promoteDEKWrappingTx(ctx context.Context, tx *sql.Tx, targetID string, clearPlaintext bool) (bool, error) {
 	var masterID int
 	if err := tx.QueryRowContext(ctx, `SELECT id FROM master_key WHERE id = 1`+s.dialect.ForUpdateClause()).Scan(&masterID); err != nil {
-		return fmt.Errorf("locking master key for wrapping promotion: %w", err)
+		return false, fmt.Errorf("locking master key for wrapping promotion: %w", err)
 	}
 	var status string
 	if err := tx.QueryRowContext(ctx, s.dialect.Rebind(
 		`SELECT status FROM dek_wrappings WHERE id = ? AND master_key_id = 1`), targetID).Scan(&status); err != nil {
-		return fmt.Errorf("selecting verified DEK wrapping: %w", err)
+		return false, fmt.Errorf("selecting verified DEK wrapping: %w", err)
 	}
 	if status == DEKWrappingRetired {
-		return fmt.Errorf("retired DEK wrapping cannot become primary")
+		return false, fmt.Errorf("retired DEK wrapping cannot become primary")
 	}
 	if _, err := tx.ExecContext(ctx, s.dialect.Rebind(
 		`UPDATE dek_wrappings SET status = ? WHERE master_key_id = 1 AND status = ? AND id <> ?`),
 		DEKWrappingActive, DEKWrappingPrimary, targetID); err != nil {
-		return fmt.Errorf("demoting prior DEK wrapping: %w", err)
+		return false, fmt.Errorf("demoting prior DEK wrapping: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, s.dialect.Rebind(
 		`UPDATE dek_wrappings SET status = ? WHERE id = ?`), DEKWrappingPrimary, targetID); err != nil {
-		return fmt.Errorf("promoting DEK wrapping: %w", err)
+		return false, fmt.Errorf("promoting DEK wrapping: %w", err)
 	}
-	if clearPlaintext {
-		if _, err := tx.ExecContext(ctx, `UPDATE master_key SET dek_plaintext = NULL WHERE id = 1`); err != nil {
-			return fmt.Errorf("clearing legacy plaintext DEK: %w", err)
-		}
+	if !clearPlaintext {
+		return false, nil
 	}
-	return nil
+	result, err := tx.ExecContext(ctx, `UPDATE master_key SET dek_plaintext = NULL WHERE id = 1 AND dek_plaintext IS NOT NULL`)
+	if err != nil {
+		return false, fmt.Errorf("clearing legacy plaintext DEK: %w", err)
+	}
+	n, err := result.RowsAffected()
+	return n > 0, err
 }
 
 func (s *SQLStore) ListKeyRecoveryEvents(ctx context.Context, limit int) ([]KeyRecoveryEvent, error) {
