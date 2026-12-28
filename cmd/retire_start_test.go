@@ -14,23 +14,36 @@ import (
 )
 
 // A test binary has no terminal. With no password given, a start on a database
-// with no key record must not make a key.
-func TestProviderStartWithNoPasswordAndNoTerminalMakesNoKey(t *testing.T) {
+// with no key record makes a key that only the provider wraps. With a failed
+// provider, it makes no key.
+func TestProviderStartWithNoPasswordAndNoTerminalMakesAProviderKey(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	db, err := store.Open(t.TempDir() + "/none.db")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
-	for _, down := range []bool{false, true} {
+	start := func(down bool) error {
 		wrapper := &commandTestWrapper{identity: keywrap.Identity{Provider: "test-kms", KeyID: "k"}, fail: down}
-		_, err := unlockOrSetupWithWrapperSet(&cobra.Command{}, db, false,
+		key, err := unlockOrSetupWithWrapperSet(&cobra.Command{}, db, false,
 			runtimeconfig.Encryption{PrimaryWrapper: "kms"}, map[string]keywrap.KeyWrapper{"kms": wrapper})
 		if err == nil {
-			t.Fatalf("provider down = %v: the start made a key", down)
+			key.Wipe()
 		}
-		if record, err := db.GetMasterKeyRecord(context.Background()); err != nil || record != nil {
-			t.Fatalf("provider down = %v: a key record was written: %v", down, err)
-		}
+		return err
+	}
+	if err := start(true); err == nil {
+		t.Fatal("provider down: the start passed")
+	}
+	if record, err := db.GetMasterKeyRecord(context.Background()); err != nil || record != nil {
+		t.Fatalf("provider down: a key record was written: %v", err)
+	}
+	if err := start(false); err != nil {
+		t.Fatal(err)
+	}
+	record, err := db.GetMasterKeyRecord(context.Background())
+	if err != nil || record.DEKPlaintext != nil || record.DEKCiphertext != nil {
+		t.Fatalf("the database holds a copy of the data key: %v", err)
 	}
 }
 

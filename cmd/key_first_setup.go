@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/Infisical/agent-vault/internal/auth"
@@ -25,6 +27,9 @@ type providerKeyStore interface {
 	CreateProviderKey(ctx context.Context, record *store.MasterKeyRecord, wrapping *store.DEKWrappingRecord) error
 }
 
+// isTerminal is a variable so that a test can act as a terminal.
+var isTerminal = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
+
 // firstKeyWithoutPassword makes the first key with the provider if the start
 // has no password and can ask for none. It returns the password inputs that the
 // password path must use.
@@ -35,12 +40,13 @@ func firstKeyWithoutPassword(ctx context.Context, db store.Store, persistence st
 	wrappers map[string]keywrap.KeyWrapper, passwordStdin bool, encryption runtimeconfig.Encryption,
 	binding keywrap.Binding) (bool, runtimeconfig.Encryption, error) {
 	password := encryption.LegacyMasterPassword.Bytes()
+	// empty is true if an input gave a password with no characters.
+	empty := encryption.LegacyMasterPassword.IsSet() && len(password) == 0
 	if len(password) == 0 {
 		encryption.LegacyMasterPassword = runtimeconfig.SecretValue{}
 	}
 	vaultcrypto.WipeBytes(password)
 	// Read the stdin line of a new database here, to know if it is empty.
-	emptyLine := false
 	if passwordStdin && !encryption.LegacyMasterPassword.IsSet() {
 		record, err := db.GetMasterKeyRecord(ctx)
 		if err != nil {
@@ -51,8 +57,8 @@ func firstKeyWithoutPassword(ctx context.Context, db store.Store, persistence st
 			if err != nil {
 				return false, encryption, err
 			}
-			passwordStdin, emptyLine = false, len(line) == 0
-			if !emptyLine {
+			passwordStdin, empty = false, len(line) == 0
+			if !empty {
 				encryption.LegacyMasterPassword = runtimeconfig.NewSecretValue(line)
 			}
 			vaultcrypto.WipeBytes(line)
@@ -60,7 +66,7 @@ func firstKeyWithoutPassword(ctx context.Context, db store.Store, persistence st
 	}
 	// --password-stdin and a password are explicit requests for the password
 	// path. A terminal can ask for one.
-	if passwordStdin || encryption.LegacyMasterPassword.IsSet() || !emptyLine && term.IsTerminal(int(os.Stdin.Fd())) {
+	if passwordStdin || encryption.LegacyMasterPassword.IsSet() || !empty && isTerminal() {
 		return passwordStdin, encryption, nil
 	}
 	if err := setupKeyWithProvider(ctx, db, persistence, wrappers, encryption.PrimaryWrapper, binding); err != nil {
@@ -99,12 +105,14 @@ func setupKeyWithProvider(ctx context.Context, db store.Store, persistence store
 	}
 	// A PostgreSQL server keeps the CA key in the database.
 	if db.DialectName() != "postgres" {
-		found, err := ca.HasRootKeyFile()
+		path, err := ca.RootKeyFile()
 		if err != nil {
-			return fmt.Errorf("look for the CA key: %w", err)
+			return fmt.Errorf("look for the CA key file %s: %w", path, err)
 		}
-		if found {
-			return fmt.Errorf("the CA directory holds an encrypted key: %w", store.ErrKeyRowsLost)
+		if path != "" {
+			return fmt.Errorf("the file %s holds a CA key that an earlier data key encrypted: "+
+				"if this is a new instance, move the CA directory away and start again; "+
+				"else restore the rows of master_key and dek_wrappings from a backup", path)
 		}
 	}
 	creator, ok := db.(providerKeyStore)
@@ -190,4 +198,17 @@ func ensureAdditionalWrappers(ctx context.Context, persistence store.KeyWrapping
 		}
 	}
 	return nil
+}
+
+// reportUnstoredWrappers warns about each configured wrapper with no stored row.
+// Without the row, that wrapper cannot unlock the database.
+func reportUnstoredWrappers(out io.Writer, rows []store.DEKWrappingRecord, wrappers map[string]keywrap.KeyWrapper) {
+	for name, wrapper := range wrappers {
+		identity := wrapper.Identity()
+		if !slices.ContainsFunc(rows, func(row store.DEKWrappingRecord) bool {
+			return row.Provider == identity.Provider && row.KeyID == identity.KeyID && row.Status != store.DEKWrappingRetired
+		}) {
+			fmt.Fprintf(out, "warning: encryption wrapper %q has no stored key, so it cannot unlock this instance\n", name)
+		}
+	}
 }

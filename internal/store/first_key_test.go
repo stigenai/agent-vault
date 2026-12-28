@@ -167,3 +167,28 @@ func TestPostgresHACreateProviderKey(t *testing.T) {
 		t.Fatalf("lost wrappings: %v", err)
 	}
 }
+
+// A person with no login does not become the owner of a supplied instance.
+func TestRegisterFirstUserUnmanaged(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(filepath.Join(t.TempDir(), "users.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	key := ManagedResourceKey{Kind: ManagedResourceVault, ResourceID: "vault"}
+	if _, err := db.CompareAndSwapManagedResource(ctx, key, "manager", 0); err != nil {
+		t.Fatal(err)
+	}
+	register := func(create func(context.Context, string, []byte, []byte, string, uint32, uint32, uint8) (*User, error)) error {
+		_, err := create(ctx, "first@example.com", []byte("hash"), []byte("salt"), "", 1, 1, 1)
+		return err
+	}
+	if err := register(db.RegisterFirstUserUnmanaged); !errors.Is(err, ErrSuppliedInstance) {
+		t.Fatalf("unmanaged: %v", err)
+	}
+	// The owner question of a terminal stays open.
+	if err := register(db.RegisterFirstUser); err != nil {
+		t.Fatal(err)
+	}
+}

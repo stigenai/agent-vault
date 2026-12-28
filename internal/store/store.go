@@ -710,6 +710,7 @@ type Store interface {
 	CountUsers(ctx context.Context) (int, error)
 	CountOwners(ctx context.Context) (int, error)
 	RegisterFirstUser(ctx context.Context, email string, passwordHash, passwordSalt []byte, defaultVaultID string, kdfTime uint32, kdfMemory uint32, kdfThreads uint8) (*User, error)
+	RegisterFirstUserUnmanaged(ctx context.Context, email string, passwordHash, passwordSalt []byte, defaultVaultID string, kdfTime uint32, kdfMemory uint32, kdfThreads uint8) (*User, error)
 
 	// Vault grants (unified: actor_id + actor_type)
 	GrantVaultRole(ctx context.Context, actorID, actorType, vaultID, role string) error

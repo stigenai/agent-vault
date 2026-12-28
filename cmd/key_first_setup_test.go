@@ -78,6 +78,21 @@ func TestFirstKeySetupWithProvider(t *testing.T) {
 		})
 	}
 
+	// A new database with a provider wrapper takes no master password.
+	t.Run("password set", func(t *testing.T) {
+		db := open(t)
+		withPassword := encryption
+		withPassword.LegacyMasterPassword = runtimeconfig.NewSecretValue([]byte("a long test password"))
+		_, err := unlockOrSetupWithWrapperSet(&cobra.Command{}, db, false, withPassword,
+			map[string]keywrap.KeyWrapper{"primary": newEncryptedFaultWrapper("test-kms", "key", 1)})
+		if err == nil || !strings.Contains(err.Error(), "takes no master password") {
+			t.Fatalf("err = %v", err)
+		}
+		if record, err := db.GetMasterKeyRecord(context.Background()); err != nil || record != nil {
+			t.Fatalf("a key record was written: %v", err)
+		}
+	})
+
 	// Lost key rows, with a value that the lost key encrypted: no new key.
 	for name, lose := range map[string]string{
 		"wrappings lost":            "DELETE FROM dek_wrappings",
@@ -243,15 +258,130 @@ func TestFirstKeySetupWithARecoveryWrapper(t *testing.T) {
 		"recovery": newEncryptedFaultWrapper("age-x25519", "recipient", 2),
 	}
 	encryption := runtimeconfig.Encryption{PrimaryWrapper: "primary"}
+	command := &cobra.Command{}
+	var stderr bytes.Buffer
+	command.SetErr(&stderr)
 	for attempt := range 2 {
-		key, err := unlockOrSetupWithWrapperSet(&cobra.Command{}, db, false, encryption, wrappers)
+		key, err := unlockOrSetupWithWrapperSet(command, db, false, encryption, wrappers)
 		if err != nil {
 			t.Fatalf("start %d: %v", attempt, err)
 		}
 		key.Wipe()
 	}
+	// The first start reports and records the two rows. The second is silent.
+	if got := strings.Count(stderr.String(), "encryption wrapper stored or changed"); got != 2 {
+		t.Fatalf("log lines = %d: %s", got, stderr.String())
+	}
+	events, err := db.ListKeyRecoveryEvents(context.Background(), 10)
+	if err != nil || len(events) != 2 || events[0].ActorID != serverStartActor || events[1].ActorID != serverStartActor {
+		t.Fatalf("audit events = %d, %v", len(events), err)
+	}
 	rows, err := db.ListDEKWrappings(context.Background(), true)
 	if err != nil || len(rows) != 2 || rows[0].Provider != "test-kms" || rows[1].Provider != "age-x25519" {
 		t.Fatalf("wrappings = %d, %v", len(rows), err)
+	}
+}
+
+// A provider-only database has no password wrapping. A start with a password
+// and no wrapper must give an error.
+func TestPasswordStartOnAProviderOnlyDatabase(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	db, err := store.Open(filepath.Join(t.TempDir(), "provider-only.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	key, err := unlockOrSetupWithWrapperSet(&cobra.Command{}, db, false, runtimeconfig.Encryption{PrimaryWrapper: "primary"},
+		map[string]keywrap.KeyWrapper{"primary": newEncryptedFaultWrapper("test-kms", "key", 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key.Wipe()
+	_, err = unlockOrSetup(&cobra.Command{}, db, false, runtimeconfig.NewSecretValue([]byte("long-enough-password")))
+	if err == nil || !strings.Contains(err.Error(), "encryption.wrappers") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// A configured wrapper with no stored row is reported at each start.
+func TestStartReportsAWrapperWithNoStoredKey(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	db, err := store.Open(filepath.Join(t.TempDir(), "second.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	second := newEncryptedFaultWrapper("test-kms", "second-key", 2)
+	second.setFault(true, false)
+	wrappers := map[string]keywrap.KeyWrapper{"primary": newEncryptedFaultWrapper("test-kms", "key", 1), "second": second}
+	for attempt := range 3 {
+		command := &cobra.Command{}
+		var stderr bytes.Buffer
+		command.SetErr(&stderr)
+		key, err := unlockOrSetupWithWrapperSet(command, db, false, runtimeconfig.Encryption{PrimaryWrapper: "primary"}, wrappers)
+		if attempt == 0 {
+			continue // The first start fails after it stores the first key.
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		key.Wipe()
+		if !strings.Contains(stderr.String(), `warning: encryption wrapper "second" has no stored key`) {
+			t.Fatalf("start %d: %q", attempt, stderr.String())
+		}
+	}
+}
+
+// An empty password variable makes no plaintext key, also on a terminal.
+func TestEmptyPasswordVariableIsNotATerminalQuestion(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	db, err := store.Open(filepath.Join(t.TempDir(), "terminal.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	previous := isTerminal
+	isTerminal = func() bool { return true }
+	defer func() { isTerminal = previous }()
+	encryption := runtimeconfig.Encryption{PrimaryWrapper: "primary", LegacyMasterPassword: runtimeconfig.NewSecretValue(nil)}
+	wrapper := newEncryptedFaultWrapper("test-kms", "key", 1)
+	wrapper.setFault(true, false)
+	if _, err := unlockOrSetupWithWrapperSet(&cobra.Command{}, db, false, encryption,
+		map[string]keywrap.KeyWrapper{"primary": wrapper}); err == nil {
+		t.Fatal("start passed with a failed provider")
+	}
+	if record, err := db.GetMasterKeyRecord(context.Background()); err != nil || record != nil {
+		t.Fatalf("a key record was written: %v", err)
+	}
+}
+
+// The refusal for an old CA key file names the file and what to do.
+func TestFirstKeySetupCAKeyFileMessage(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if _, err := ca.New(make([]byte, 32), ca.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(filepath.Join(t.TempDir(), "ca.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	start := func() error {
+		key, err := unlockOrSetupWithWrapperSet(&cobra.Command{}, db, false, runtimeconfig.Encryption{PrimaryWrapper: "primary"},
+			map[string]keywrap.KeyWrapper{"primary": newEncryptedFaultWrapper("test-kms", "key", 1)})
+		if err == nil {
+			key.Wipe()
+		}
+		return err
+	}
+	if err := start(); err == nil || !strings.Contains(err.Error(), filepath.Join(home, ".agent-vault", "ca")+string(filepath.Separator)) ||
+		!strings.Contains(err.Error(), "move") {
+		t.Fatalf("err = %v", err)
+	}
+	// With no HOME, the server cannot read a CA file, so there is none to keep.
+	t.Setenv("HOME", "")
+	if err := start(); err != nil {
+		t.Fatal(err)
 	}
 }

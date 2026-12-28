@@ -166,7 +166,7 @@ func (m *mockStore) CreateUser(_ context.Context, email string, passwordHash, pa
 	return u, nil
 }
 
-func (m *mockStore) RegisterFirstUser(_ context.Context, email string, passwordHash, passwordSalt []byte, defaultVaultID string, kdfTime uint32, kdfMemory uint32, kdfThreads uint8) (*store.User, error) {
+func (m *mockStore) RegisterFirstUserUnmanaged(_ context.Context, email string, passwordHash, passwordSalt []byte, defaultVaultID string, kdfTime uint32, kdfMemory uint32, kdfThreads uint8) (*store.User, error) {
 	if len(m.users) > 0 {
 		return nil, store.ErrNotFirstUser
 	}

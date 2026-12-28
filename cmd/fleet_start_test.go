@@ -99,6 +99,7 @@ type fleetStartFixture struct {
 	dir, fleetPath string
 	databaseURL    string
 	keyProvider    string // "", "up" or "down"
+	settingOff     bool   // start without fleet.apply_on_start and with an empty password variable
 	serverBundle   string
 	clientCA       string
 	clientTLS      *tls.Config
@@ -302,6 +303,10 @@ func (f *fleetStartFixture) start(t *testing.T, stdin string, extra ...string) *
 	if f.databaseURL != "" {
 		database = `url = "env://AV_TEST_DATABASE"`
 	}
+	fleetSetting := f.fleetPath
+	if f.settingOff {
+		fleetSetting = ""
+	}
 	configPath := f.write(t, "server-"+strconv.Itoa(httpPort)+".toml", []byte(fmt.Sprintf(`schema_version = 1
 
 [server]
@@ -321,7 +326,7 @@ apply_on_start = %q
 listen_address = %q
 server_cred_bundle = %q
 client_ca_file = %q
-`, httpPort, proxyPort, database, f.fleetPath, s.grpcAddr, f.serverBundle, f.clientCA)+f.encryptionConfig()))
+`, httpPort, proxyPort, database, fleetSetting, s.grpcAddr, f.serverBundle, f.clientCA)+f.encryptionConfig()))
 
 	args := append([]string{"server", "--config", configPath}, extra...)
 	s.cmd = exec.Command(os.Args[0], "-test.run=^TestFleetStartServerProcess$") //nolint:gosec // the test binary
@@ -330,6 +335,9 @@ client_ca_file = %q
 		"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH"),
 		fleetStartArgsEnv + "=" + strings.Join(args, "\n"), "AV_TEST_DATABASE=" + f.databaseURL,
 		fleetStartWrapperEnv + "=" + f.keyProvider,
+	}
+	if f.settingOff {
+		s.cmd.Env = append(s.cmd.Env, "AGENT_VAULT_MASTER_PASSWORD=")
 	}
 	s.cmd.Stdin = strings.NewReader(stdin)
 	s.cmd.Stdout, s.cmd.Stderr = s.output, s.output
@@ -476,8 +484,23 @@ func TestFleetApplyOnStart(t *testing.T) {
 		t.Fatalf("FetchSecret after restart = %q", got)
 	}
 
-	// With the fleet load, no person claims the instance over HTTP.
-	response, err := http.Post("http://"+second.httpAddr+"/v1/auth/register", "application/json",
+	// With the fleet load, no person claims the instance over HTTP. The loaded
+	// values stay, so this is also true after the setting is off.
+	refuseFirstRegistration(t, second)
+	second.stop()
+	f.settingOff = true
+	third := f.start(t, "")
+	third.waitReady(t)
+	refuseFirstRegistration(t, third)
+	third.stop()
+	if users, _, _ := fleetStartCounts(t, f); users != 0 {
+		t.Fatalf("users = %d", users)
+	}
+}
+
+func refuseFirstRegistration(t *testing.T, s *fleetStartServer) {
+	t.Helper()
+	response, err := http.Post("http://"+s.httpAddr+"/v1/auth/register", "application/json",
 		strings.NewReader(`{"email":"first@example.com","password":"long-enough-password"}`))
 	if err != nil {
 		t.Fatal(err)

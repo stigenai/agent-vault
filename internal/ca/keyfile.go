@@ -7,16 +7,18 @@ import (
 	"path/filepath"
 )
 
-// HasRootKeyFile tells if the default CA directory holds an encrypted root key.
-// A server with no CA store keeps the key there.
-func HasRootKeyFile() (bool, error) {
+// RootKeyFile returns the path of the encrypted root key in the default CA
+// directory, or "" if there is no such file. A server with no CA store keeps the
+// key there. With no home directory, the server cannot use such a file.
+func RootKeyFile() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return false, err
+		return "", nil //nolint:nilerr // no home directory, so no CA directory
 	}
-	_, err = os.Stat(filepath.Join(home, ".agent-vault", defaultDirName, rootKeyFile))
+	path := filepath.Join(home, ".agent-vault", defaultDirName, rootKeyFile)
+	_, err = os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
+		return "", nil
 	}
-	return err == nil, err
+	return path, err
 }

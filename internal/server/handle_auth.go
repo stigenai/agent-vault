@@ -65,9 +65,10 @@ func (s *Server) generateAndSendVerificationCode(ctx context.Context, email stri
 }
 
 // firstRegistrationClosed tells the ways to make an owner that stay open.
-const firstRegistrationClosed = "Registration of the first owner over HTTP is closed because fleet.apply_on_start is set. " +
-	"In SPIFFE mode, set auth.bootstrap_owner_ids. " +
-	"In legacy or hybrid mode, start the server one time in a terminal without fleet.apply_on_start and create the owner at the prompt."
+const firstRegistrationClosed = "Registration of the first owner over HTTP is closed, because a fleet file " +
+	"(fleet.apply_on_start) supplies this instance. In SPIFFE mode, set auth.bootstrap_owner_ids. " +
+	"In legacy or hybrid mode, start the server one time in a terminal with fleet.apply_on_start off, " +
+	"with no AGENT_VAULT_MASTER_PASSWORD and no --password-stdin, and create the owner at the prompt."
 
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	var req struct {
@@ -159,7 +160,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	var user *store.User
 	err = store.ErrNotFirstUser
 	if !s.closeFirstRegistration {
-		user, err = s.store.RegisterFirstUser(ctx, req.Email, hash, salt, defaultVaultID, kdfParams.Time, kdfParams.Memory, kdfParams.Threads)
+		user, err = s.store.RegisterFirstUserUnmanaged(ctx, req.Email, hash, salt, defaultVaultID, kdfParams.Time, kdfParams.Memory, kdfParams.Threads)
 	}
 	if err == nil {
 		// First user: owner created successfully.
@@ -187,6 +188,10 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 			Token:                session.ID,
 			ExpiresAt:            formatExpiresAt(session.ExpiresAt),
 		})
+		return
+	}
+	if errors.Is(err, store.ErrSuppliedInstance) {
+		jsonError(w, http.StatusForbidden, firstRegistrationClosed)
 		return
 	}
 	if err != store.ErrNotFirstUser {

@@ -64,6 +64,11 @@ func unlockOrSetupWithWrapperSet(cmd *cobra.Command, db store.Store, passwordStd
 	}
 	masterKey, err := unlockWithWrappers(cmd, db, passwordStdin, encryption, wrappers)
 	reportWrappingChanges(ctx, cmd.ErrOrStderr(), persistence, wrappers, before)
+	if err == nil {
+		if rows, listErr := persistence.ListDEKWrappings(ctx, true); listErr == nil {
+			reportUnstoredWrappers(cmd.ErrOrStderr(), rows, wrappers)
+		}
+	}
 	return masterKey, err
 }
 
