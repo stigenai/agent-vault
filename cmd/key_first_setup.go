@@ -5,13 +5,16 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/Infisical/agent-vault/internal/auth"
 	"github.com/Infisical/agent-vault/internal/ca"
+	runtimeconfig "github.com/Infisical/agent-vault/internal/config"
 	vaultcrypto "github.com/Infisical/agent-vault/internal/crypto"
 	"github.com/Infisical/agent-vault/internal/keywrap"
 	"github.com/Infisical/agent-vault/internal/store"
+	"golang.org/x/term"
 )
 
 // firstKeySetupLock serializes the first key setup between replicas.
@@ -20,6 +23,50 @@ const firstKeySetupLock = "first-key-setup"
 // providerKeyStore writes the first key record and wrapping in one step.
 type providerKeyStore interface {
 	CreateProviderKey(ctx context.Context, record *store.MasterKeyRecord, wrapping *store.DEKWrappingRecord) error
+}
+
+// firstKeyWithoutPassword makes the first key with the provider if the start
+// has no password and can ask for none. It returns the password inputs that the
+// password path must use.
+//
+// An empty password is no password. An empty variable often comes from a secret
+// that is absent, so it must not make a plaintext key.
+func firstKeyWithoutPassword(ctx context.Context, db store.Store, persistence store.KeyWrappingStore,
+	wrappers map[string]keywrap.KeyWrapper, passwordStdin bool, encryption runtimeconfig.Encryption,
+	binding keywrap.Binding) (bool, runtimeconfig.Encryption, error) {
+	password := encryption.LegacyMasterPassword.Bytes()
+	if len(password) == 0 {
+		encryption.LegacyMasterPassword = runtimeconfig.SecretValue{}
+	}
+	vaultcrypto.WipeBytes(password)
+	// Read the stdin line of a new database here, to know if it is empty.
+	emptyLine := false
+	if passwordStdin && !encryption.LegacyMasterPassword.IsSet() {
+		record, err := db.GetMasterKeyRecord(ctx)
+		if err != nil {
+			return false, encryption, err
+		}
+		if record == nil {
+			line, err := readPasswordFromStdin()
+			if err != nil {
+				return false, encryption, err
+			}
+			passwordStdin, emptyLine = false, len(line) == 0
+			if !emptyLine {
+				encryption.LegacyMasterPassword = runtimeconfig.NewSecretValue(line)
+			}
+			vaultcrypto.WipeBytes(line)
+		}
+	}
+	// --password-stdin and a password are explicit requests for the password
+	// path. A terminal can ask for one.
+	if passwordStdin || encryption.LegacyMasterPassword.IsSet() || !emptyLine && term.IsTerminal(int(os.Stdin.Fd())) {
+		return passwordStdin, encryption, nil
+	}
+	if err := setupKeyWithProvider(ctx, db, persistence, wrappers, encryption.PrimaryWrapper, binding); err != nil {
+		return false, encryption, fmt.Errorf("first key setup with the configured wrapper: %w", err)
+	}
+	return false, encryption, nil
 }
 
 // setupKeyWithProvider makes the first data key of an empty database, for a

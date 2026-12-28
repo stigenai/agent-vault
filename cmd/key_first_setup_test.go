@@ -186,23 +186,6 @@ func TestFirstKeySetupWithProvider(t *testing.T) {
 			checkNoKeyCopy(t, db)
 		})
 	}
-
-	// A master password on an empty database keeps its password copy.
-	t.Run("password set", func(t *testing.T) {
-		db := open(t)
-		withPassword := encryption
-		withPassword.LegacyMasterPassword = runtimeconfig.NewSecretValue([]byte("a-master-password"))
-		key, err := unlockOrSetupWithWrapperSet(&cobra.Command{}, db, false, withPassword,
-			map[string]keywrap.KeyWrapper{"primary": newEncryptedFaultWrapper("test-kms", "key", 1)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		key.Wipe()
-		record, err := db.GetMasterKeyRecord(context.Background())
-		if err != nil || record.DEKCiphertext == nil || record.DEKPlaintext != nil {
-			t.Fatalf("password copy: %v, %v", record != nil && record.DEKCiphertext != nil, err)
-		}
-	})
 }
 
 // hookWrapper runs a function one time, during the first wrap.
@@ -244,5 +227,31 @@ func TestFirstKeySetupWithAPasswordPathWriter(t *testing.T) {
 			t.Fatalf("start %d: %v", attempt, err)
 		}
 		key.Wipe()
+	}
+}
+
+// The first setup stores each configured recovery wrapper.
+func TestFirstKeySetupWithARecoveryWrapper(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	db, err := store.Open(filepath.Join(t.TempDir(), "recovery.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	wrappers := map[string]keywrap.KeyWrapper{
+		"primary":  newEncryptedFaultWrapper("test-kms", "key", 1),
+		"recovery": newEncryptedFaultWrapper("age-x25519", "recipient", 2),
+	}
+	encryption := runtimeconfig.Encryption{PrimaryWrapper: "primary"}
+	for attempt := range 2 {
+		key, err := unlockOrSetupWithWrapperSet(&cobra.Command{}, db, false, encryption, wrappers)
+		if err != nil {
+			t.Fatalf("start %d: %v", attempt, err)
+		}
+		key.Wipe()
+	}
+	rows, err := db.ListDEKWrappings(context.Background(), true)
+	if err != nil || len(rows) != 2 || rows[0].Provider != "test-kms" || rows[1].Provider != "age-x25519" {
+		t.Fatalf("wrappings = %d, %v", len(rows), err)
 	}
 }

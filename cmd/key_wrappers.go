@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/Infisical/agent-vault/internal/auth"
@@ -19,7 +18,6 @@ import (
 	"github.com/Infisical/agent-vault/internal/workloadidentity"
 	"github.com/spf13/cobra"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
-	"golang.org/x/term"
 )
 
 // buildKeyWrappers is a variable so that a test can use a test key provider.
@@ -65,39 +63,9 @@ func unlockOrSetupWithWrapperSet(cmd *cobra.Command, db store.Store, passwordStd
 	if err != nil {
 		return nil, err
 	}
-	// An empty password is no password. An empty variable often comes from a
-	// secret that is absent, so it must not make a plaintext key.
-	configuredPassword := encryption.LegacyMasterPassword
-	password := configuredPassword.Bytes()
-	if len(password) == 0 {
-		configuredPassword = runtimeconfig.SecretValue{}
-	}
-	vaultcrypto.WipeBytes(password)
-	// Read the stdin line of a new database here, to know if it is empty.
-	emptyLine := false
-	if passwordStdin && !configuredPassword.IsSet() {
-		record, err := db.GetMasterKeyRecord(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if record == nil {
-			line, err := readPasswordFromStdin()
-			if err != nil {
-				return nil, err
-			}
-			passwordStdin, emptyLine = false, len(line) == 0
-			if !emptyLine {
-				configuredPassword = runtimeconfig.NewSecretValue(line)
-			}
-			vaultcrypto.WipeBytes(line)
-		}
-	}
-	// --password-stdin and a password are explicit requests for the password
-	// path. A terminal can ask for one.
-	if !passwordStdin && !configuredPassword.IsSet() && (emptyLine || !term.IsTerminal(int(os.Stdin.Fd()))) {
-		if err := setupKeyWithProvider(ctx, db, persistence, wrappers, encryption.PrimaryWrapper, binding); err != nil {
-			return nil, fmt.Errorf("first key setup with the configured wrapper: %w", err)
-		}
+	passwordStdin, encryption, err = firstKeyWithoutPassword(ctx, db, persistence, wrappers, passwordStdin, encryption, binding)
+	if err != nil {
+		return nil, err
 	}
 	persistedPrimary, err := persistence.GetPrimaryDEKWrapping(ctx)
 	if err == nil {
@@ -132,7 +100,7 @@ func unlockOrSetupWithWrapperSet(cmd *cobra.Command, db store.Store, passwordStd
 		return nil, err
 	}
 
-	masterKey, err := unlockOrSetup(cmd, db, passwordStdin, configuredPassword)
+	masterKey, err := unlockOrSetup(cmd, db, passwordStdin, encryption.LegacyMasterPassword)
 	if err != nil {
 		return nil, err
 	}
@@ -140,9 +108,14 @@ func unlockOrSetupWithWrapperSet(cmd *cobra.Command, db store.Store, passwordStd
 		masterKey.Wipe()
 		return nil, fmt.Errorf("migrate DEK to configured primary wrapper: %w", err)
 	}
-	if err := ensureAdditionalWrappers(ctx, persistence, wrappers, encryption.PrimaryWrapper, masterKey.Key(), binding); err != nil {
-		masterKey.Wipe()
-		return nil, err
+	for name, wrapper := range wrappers {
+		if name == encryption.PrimaryWrapper {
+			continue
+		}
+		if _, err := keywrap.EnsureAdditional(ctx, persistence, wrapper, masterKey.Key(), binding); err != nil {
+			masterKey.Wipe()
+			return nil, fmt.Errorf("add DEK wrapping %q: %w", name, err)
+		}
 	}
 	return masterKey, nil
 }
