@@ -48,7 +48,7 @@ Do not put the CA private key, database password, provider token, master passwor
 
 ## Choose DEK wrappers
 
-The runnable base uses the legacy master-password file so it can be evaluated without cloud-specific values. A production overlay should configure an AWS KMS or OpenBao Transit primary wrapper and may add an age-X25519 recipient as recovery-only fallback:
+The runnable base uses the legacy master-password file so it can be evaluated without cloud-specific values. A production overlay should configure an AWS KMS or OpenBao Transit primary wrapper and may add an age-X25519 recipient as recovery-only fallback. For a new database, remove `legacy_master_password`: the first start with a provider wrapper refuses a master password. An existing database keeps it for the change to the provider:
 
 ```toml
 [encryption]

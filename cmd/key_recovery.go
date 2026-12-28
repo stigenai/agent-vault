@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -22,7 +23,7 @@ import (
 
 var keyRecoveryCmd = &cobra.Command{
 	Use:   "key-recovery",
-	Short: "Explicitly recover provider-wrapped encryption keys",
+	Short: "Recover and retire wrappings of the encryption key",
 }
 
 var keyRecoveryRunCmd = &cobra.Command{
@@ -30,6 +31,116 @@ var keyRecoveryRunCmd = &cobra.Command{
 	Short: "Recover the DEK and establish the configured provider primary",
 	Args:  cobra.NoArgs,
 	RunE:  runKeyRecovery,
+}
+
+var keyRecoveryRetirePasswordCmd = &cobra.Command{
+	Use:   "retire-password",
+	Short: "Remove the password wrapping of the DEK after a provider wrapping is primary",
+	Long: `Remove the password-wrapped copy of the data-encryption key (DEK) from the database.
+
+Run this only after a provider wrapping (aws-kms or openbao-transit) is primary.
+The command unwraps the DEK with that provider and verifies it before it removes
+the copy. It never runs automatically.
+
+It refuses if no age-x25519 recovery wrapping is stored, unless you add
+--allow-no-recovery.
+
+After this command you cannot roll back to a setup that unlocks with the master
+password. Old backups still contain the password-wrapped copy: delete them or
+re-encrypt them.`,
+	Args: cobra.NoArgs,
+	RunE: runRetirePassword,
+}
+
+func runRetirePassword(cmd *cobra.Command, _ []string) error {
+	confirmed, _ := cmd.Flags().GetBool("confirm-retire")
+	if !confirmed {
+		return errors.New("removal of the password wrapping requires --confirm-retire")
+	}
+	ctx := commandContext(cmd)
+	runtime, err := openRecoveryRuntime(ctx, recoveryConfigPath(cmd))
+	if err != nil {
+		return err
+	}
+	defer runtime.close()
+	wrappers, err := buildConfiguredWrappers(ctx, runtime.config.Encryption.Wrappers, runtime.source, runtime.config.Auth.TrustDomains)
+	if err != nil {
+		return err
+	}
+	allowNoRecovery, _ := cmd.Flags().GetBool("allow-no-recovery")
+	removed, err := retirePasswordWrapping(ctx, runtime.db, wrappers, runtime.actor, runtime.spiffeID, allowNoRecovery)
+	if err != nil {
+		return err
+	}
+	if !removed {
+		fmt.Fprintln(cmd.OutOrStdout(), "No password wrapping is stored. Nothing to remove.")
+		return nil
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "%s Password wrapping removed. Delete or re-encrypt old database backups, which still contain it.\n", successText("✓"))
+	return nil
+}
+
+// retirePasswordWrapping reports whether it removed a copy of the DEK.
+func retirePasswordWrapping(ctx context.Context, db store.Store, wrappers map[string]keywrap.KeyWrapper, actor *store.Agent, actorSPIFFEID string, allowNoRecovery bool) (bool, error) {
+	if actor == nil || actor.Role != "owner" || actor.Status != "active" || actor.SPIFFEID != actorSPIFFEID {
+		return false, errors.New("removal of the password wrapping requires an active SPIFFE instance owner")
+	}
+	persistence, ok := db.(store.KeyRecoveryStore)
+	if !ok {
+		return false, errors.New("removal of the password wrapping requires recovery-capable storage")
+	}
+	primary, err := persistence.GetPrimaryDEKWrapping(ctx)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, errors.New("no provider wrapping is primary: nothing was removed")
+	}
+	if err != nil {
+		return false, err
+	}
+	wrapper := wrapperForIdentity(wrappers, primary.Provider, primary.KeyID)
+	if wrapper == nil {
+		return false, fmt.Errorf("persisted primary DEK wrapper %s/%s is not configured", primary.Provider, primary.KeyID)
+	}
+	binding, err := keywrap.EnsureInstanceBinding(ctx, persistence)
+	if err != nil {
+		return false, err
+	}
+	dek, err := keywrap.UnwrapRecord(ctx, primary, wrapper, binding)
+	if err != nil {
+		return false, fmt.Errorf("unwrap primary DEK, nothing was removed: %w", err)
+	}
+	defer vaultcrypto.WipeBytes(dek)
+	record, err := db.GetMasterKeyRecord(ctx)
+	if err != nil {
+		return false, err
+	}
+	verified, err := auth.UnlockWithDEK(dek, buildVerificationRecord(record))
+	if err != nil {
+		return false, errors.New("the primary wrapping does not hold the DEK of this instance: nothing was removed")
+	}
+	verified.Wipe()
+	if !allowNoRecovery && !passwordWrappingRemoved(record) {
+		rows, err := persistence.ListDEKWrappings(ctx, false)
+		if err != nil {
+			return false, err
+		}
+		// Only a recipient that the configuration names now counts.
+		if !slices.ContainsFunc(rows, func(row store.DEKWrappingRecord) bool {
+			return row.Provider == ageProvider && wrapperForIdentity(wrappers, row.Provider, row.KeyID) != nil
+		}) {
+			return false, fmt.Errorf("nothing was removed: no age-x25519 recovery wrapping of a configured recipient is stored, so a lost %s key would make all values unreadable. The safe option is to add an age-x25519 wrapper to encryption.wrappers, start the server one time, and run this command again. To continue without it, add --allow-no-recovery", primary.Provider)
+		}
+	}
+	removed, err := persistence.RemovePasswordDEKWrapping(ctx, primary.ID, store.KeyRecoveryEvent{
+		ActorID: actor.ID, ActorSPIFFEID: actorSPIFFEID,
+	})
+	if err != nil {
+		return false, err
+	}
+	// Also on a second run, so that an interrupted or blocked scrub can finish.
+	if err := persistence.ScrubDeletedData(ctx); err != nil {
+		return removed, fmt.Errorf("no password wrapping is stored now, but old bytes can remain in the database files; stop the server and run the command again: %w", err)
+	}
+	return removed, nil
 }
 
 var keyRecoveryHistoryCmd = &cobra.Command{
@@ -299,8 +410,11 @@ func init() {
 	_ = keyRecoveryRunCmd.MarkFlagRequired("recovery-wrapper")
 	_ = keyRecoveryRunCmd.MarkFlagRequired("new-primary")
 	_ = keyRecoveryRunCmd.MarkFlagRequired("identity-file")
+	keyRecoveryRetirePasswordCmd.Flags().String("config", "", "path to the active server TOML")
+	keyRecoveryRetirePasswordCmd.Flags().Bool("confirm-retire", false, "confirm removal of the password wrapping; rollback to password unlock is then not possible")
+	keyRecoveryRetirePasswordCmd.Flags().Bool("allow-no-recovery", false, "remove the copy also when no age-x25519 recovery wrapping is stored")
 	keyRecoveryHistoryCmd.Flags().String("config", "", "path to the active server TOML")
 	keyRecoveryHistoryCmd.Flags().Int("limit", 50, "maximum events to show (1-200)")
-	keyRecoveryCmd.AddCommand(keyRecoveryRunCmd, keyRecoveryHistoryCmd)
+	keyRecoveryCmd.AddCommand(keyRecoveryRunCmd, keyRecoveryRetirePasswordCmd, keyRecoveryHistoryCmd)
 	ownerCmd.AddCommand(keyRecoveryCmd)
 }

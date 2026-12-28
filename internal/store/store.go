@@ -196,6 +196,7 @@ type KeyWrappingStore interface {
 	GetMasterKeyRecord(context.Context) (*MasterKeyRecord, error)
 	GetOrCreateSetting(context.Context, string, string) (string, error)
 	PromoteDEKWrapping(context.Context, string, bool) error
+	TruncateWAL(context.Context) error
 }
 
 // KeyRecoveryEvent is deliberately limited to public routing and actor
@@ -219,6 +220,9 @@ type KeyRecoveryStore interface {
 	KeyWrappingStore
 	PromoteDEKWrappingWithRecoveryAudit(context.Context, string, KeyRecoveryEvent) error
 	ListKeyRecoveryEvents(context.Context, int) ([]KeyRecoveryEvent, error)
+	RecordKeyRecoveryEvent(context.Context, KeyRecoveryEvent) error
+	RemovePasswordDEKWrapping(context.Context, string, KeyRecoveryEvent) (bool, error)
+	ScrubDeletedData(context.Context) error
 }
 
 // Session represents an authenticated session.
@@ -755,6 +759,7 @@ type Store interface {
 	GetMasterKeyRecord(ctx context.Context) (*MasterKeyRecord, error)
 	SetMasterKeyRecord(ctx context.Context, record *MasterKeyRecord) error
 	UpdateMasterKeyRecord(ctx context.Context, record *MasterKeyRecord) error
+	UpdateMasterKeyRecordWithoutProvider(ctx context.Context, record *MasterKeyRecord) error
 
 	// Proposals
 	CreateProposal(ctx context.Context, vaultID, sessionID, servicesJSON, credentialsJSON, message, userMessage string, credentials map[string]EncryptedCredential) (*Proposal, error)

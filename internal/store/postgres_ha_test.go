@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -498,5 +499,103 @@ func TestPostgresHARefreshClaimsSurviveConnectionLoss(t *testing.T) {
 		if source.ClaimOwner != "rolling-replacement" {
 			t.Fatalf("takeover owner for %s = %q", source.CredentialKey, source.ClaimOwner)
 		}
+	}
+}
+
+func TestPostgresHARemovePasswordDEKWrapping(t *testing.T) {
+	ctx := context.Background()
+	database := newPostgresHATestDatabase(t)
+	s := database.openReplicas(t, 1)[0]
+	t.Cleanup(func() { closePostgresHAStores([]*SQLStore{s}) })
+
+	if err := s.SetMasterKeyRecord(ctx, &MasterKeyRecord{
+		Sentinel: []byte("s"), SentinelNonce: []byte("n"),
+		DEKCiphertext: []byte("wrapped-by-password"), DEKNonce: []byte("n"), Salt: []byte("salt"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const owner = "spiffe://cluster.example/ns/operators/sa/owner"
+	if _, err := s.BootstrapSPIFFEOwners(ctx, []string{owner}); err != nil {
+		t.Fatal(err)
+	}
+	actor, err := s.GetAgentBySPIFFEID(ctx, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapping := func(keyID string) *DEKWrappingRecord {
+		record := &DEKWrappingRecord{Provider: "test-kms", KeyID: keyID, WrappedDEK: []byte(keyID),
+			Status: DEKWrappingActive, VerifiedAt: time.Now().UTC()}
+		if err := s.InsertDEKWrapping(ctx, record); err != nil {
+			t.Fatal(err)
+		}
+		return record
+	}
+	old, current := wrapping("old"), wrapping("current")
+	if err := s.PromoteDEKWrapping(ctx, current.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	event := KeyRecoveryEvent{ActorID: actor.ID, ActorSPIFFEID: owner}
+
+	if removed, err := s.RemovePasswordDEKWrapping(ctx, old.ID, event); removed || err == nil {
+		t.Fatalf("removal with a stale primary = %v, %v", removed, err)
+	}
+	for _, want := range []bool{true, false} {
+		removed, err := s.RemovePasswordDEKWrapping(ctx, current.ID, event)
+		if err != nil || removed != want {
+			t.Fatalf("removed = %v, want %v: %v", removed, want, err)
+		}
+	}
+	record, err := s.GetMasterKeyRecord(ctx)
+	if err != nil || record.DEKCiphertext != nil || record.DEKPlaintext != nil || record.Salt != nil || record.KDFTime != nil {
+		t.Fatalf("password wrapping remains: %v", err)
+	}
+	events, err := s.ListKeyRecoveryEvents(ctx, 10)
+	if err != nil || len(events) != 1 || events[0].NewPrimaryKeyID != "current" {
+		t.Fatalf("events = %#v, %v", events, err)
+	}
+	if err := s.ScrubDeletedData(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A password update that runs beside a promotion must wait for it and refuse.
+func TestPostgresHAPasswordUpdateWaitsForPromotion(t *testing.T) {
+	ctx := context.Background()
+	database := newPostgresHATestDatabase(t)
+	s := database.openReplicas(t, 1)[0]
+	t.Cleanup(func() { closePostgresHAStores([]*SQLStore{s}) })
+	record := &MasterKeyRecord{Sentinel: []byte("s"), SentinelNonce: []byte("n"), DEKCiphertext: []byte("old")}
+	if err := s.SetMasterKeyRecord(ctx, record); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateMasterKeyRecordWithoutProvider(ctx, record); err != nil {
+		t.Fatal(err)
+	}
+	wrapping := &DEKWrappingRecord{Provider: "test-kms", KeyID: "k", WrappedDEK: []byte("w"),
+		Status: DEKWrappingActive, VerifiedAt: time.Now().UTC()}
+	if err := s.InsertDEKWrapping(ctx, wrapping); err != nil {
+		t.Fatal(err)
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := s.promoteDEKWrappingTx(ctx, tx, wrapping.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() { result <- s.UpdateMasterKeyRecordWithoutProvider(ctx, record) }()
+	select {
+	case err := <-result:
+		t.Fatalf("the update did not wait for the promotion: %v", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; !errors.Is(err, ErrProviderPrimary) {
+		t.Fatalf("err = %v", err)
 	}
 }

@@ -1148,6 +1148,22 @@ Manage the master password that wraps the data encryption key (DEK). All command
 Password changes only re-wrap the encryption key (one database row). No credentials are re-encrypted and no data is lost. If an instance restarts before the secret store is updated, it will fail to start with "wrong password" -- update the secret and restart to resolve.
 
 <AccordionGroup>
+  <Accordion title="agent-vault owner key-recovery retire-password">
+    Password mode without SPIRE cannot use this command. The `master-password` commands refuse to run while a provider wrapping is primary.
+
+    ```bash
+    agent-vault owner key-recovery retire-password --config <path> --confirm-retire
+    ```
+
+    Remove the password-wrapped copy of the DEK after a provider wrapper is primary. It requires an SVID of an active instance owner. It never runs automatically, because a rollback to password unlock needs the copy. Old backups still contain the copy. See [Remove the password wrapping](/self-hosting/key-recovery#remove-the-password-wrapping).
+
+    | Flag | Description |
+    |------|-------------|
+    | `--config` | Path to the active server TOML |
+    | `--confirm-retire` | Required. Confirms the removal |
+    | `--allow-no-recovery` | Remove the copy also when no `age-x25519` recovery wrapping is stored |
+  </Accordion>
+
   <Accordion title="agent-vault master-password set">
     ```bash
     agent-vault master-password set [--force]
