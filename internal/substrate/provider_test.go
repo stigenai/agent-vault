@@ -154,7 +154,7 @@ func TestFetchSecret(t *testing.T) {
 		{"ungranted actor", "ate-secret://agent-vault/team-a/GITHUB_TOKEN", ungrantedActor, codes.PermissionDenied},
 		{"unregistered actor", "ate-secret://agent-vault/team-a/GITHUB_TOKEN", "spiffe://substrate-actor.local/actor/team-a/ghost", codes.PermissionDenied},
 		{"revoked actor", "ate-secret://agent-vault/team-a/GITHUB_TOKEN", revokedActor, codes.PermissionDenied},
-		{"foreign trust domain", "ate-secret://agent-vault/team-a/GITHUB_TOKEN", "spiffe://nixfleet.stigen.ai/actor/team-a/coder", codes.PermissionDenied},
+		{"foreign trust domain", "ate-secret://agent-vault/team-a/GITHUB_TOKEN", "spiffe://example.org/actor/team-a/coder", codes.PermissionDenied},
 		{"empty actor", "ate-secret://agent-vault/team-a/GITHUB_TOKEN", "", codes.PermissionDenied},
 		{"unknown vault hides existence", "ate-secret://agent-vault/nope/GITHUB_TOKEN", grantedActor, codes.PermissionDenied},
 		{"missing key after authz", "ate-secret://agent-vault/team-a/MISSING", grantedActor, codes.NotFound},
@@ -301,7 +301,7 @@ func writeFile(t *testing.T, dir, name string, b []byte) string {
 func TestMTLSAdmitsOnlyGatewayIdentity(t *testing.T) {
 	dir := t.TempDir()
 	serverCA, clientCA, rogueCA := newCA(t), newCA(t), newCA(t)
-	const serverName = "agent-vault.six-city-agent-vault.svc"
+	const serverName = "agent-vault.example.svc"
 
 	tlsCfg, err := ServerTLSConfig(TLSFiles{
 		ServerCredBundle: writeFile(t, dir, "server.pem", serverCA.bundle(t, serverName, "", x509.ExtKeyUsageServerAuth)),

@@ -357,8 +357,8 @@ func TestAdminBridgeOwnerCapabilityExpiresBeforeUse(t *testing.T) {
 func TestValidateAdminBridgeServerIDRequiresExactConfiguredTrustDomain(t *testing.T) {
 	t.Parallel()
 
-	const serverID = "spiffe://nixfleet.stigen.ai/ns/six-city-agent-vault/sa/agent-vault"
-	id, err := validateAdminBridgeServerID(serverID, []string{"spiffe://nixfleet.stigen.ai"})
+	const serverID = "spiffe://example.org/ns/example/sa/agent-vault"
+	id, err := validateAdminBridgeServerID(serverID, []string{"spiffe://example.org"})
 	if err != nil || id.String() != serverID {
 		t.Fatalf("valid server ID = %q err=%v", id.String(), err)
 	}
@@ -367,10 +367,10 @@ func TestValidateAdminBridgeServerIDRequiresExactConfiguredTrustDomain(t *testin
 		id      string
 		domains []string
 	}{
-		{name: "missing ID", domains: []string{"spiffe://nixfleet.stigen.ai"}},
-		{name: "not SPIFFE", id: "https://agent-vault.example", domains: []string{"spiffe://nixfleet.stigen.ai"}},
+		{name: "missing ID", domains: []string{"spiffe://example.org"}},
+		{name: "not SPIFFE", id: "https://agent-vault.example", domains: []string{"spiffe://example.org"}},
 		{name: "unconfigured trust domain", id: serverID, domains: []string{"spiffe://other.example"}},
-		{name: "invalid configured trust domain", id: serverID, domains: []string{"https://nixfleet.stigen.ai"}},
+		{name: "invalid configured trust domain", id: serverID, domains: []string{"https://example.org"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := validateAdminBridgeServerID(tc.id, tc.domains); err == nil {

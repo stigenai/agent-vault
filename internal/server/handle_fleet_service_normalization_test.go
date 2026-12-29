@@ -14,7 +14,7 @@ func TestFleetStateNormalizesPersistedInlineServiceMatcher(t *testing.T) {
 	ms.brokerConfigs["root-ns-id"] = &store.BrokerConfig{
 		ID:           "broker-id",
 		VaultID:      "root-ns-id",
-		ServicesJSON: `[{"name":"github-api","host":"api.github.com:8443/repos/stigenai/infra-blocks/*","enabled":true,"auth":{"type":"bearer","token":"GITHUB_INSTALLATION_TOKEN"}}]`,
+		ServicesJSON: `[{"name":"github-api","host":"api.github.com:8443/repos/example-org/example-repo/*","enabled":true,"auth":{"type":"bearer","token":"GITHUB_INSTALLATION_TOKEN"}}]`,
 	}
 
 	srv := newTestServer(withStore(ms))
@@ -39,7 +39,7 @@ func TestFleetStateNormalizesPersistedInlineServiceMatcher(t *testing.T) {
 	if err := json.Unmarshal(service.Spec, &spec); err != nil {
 		t.Fatal(err)
 	}
-	if spec.Host != "api.github.com" || spec.Path != "/repos/stigenai/infra-blocks/*" {
+	if spec.Host != "api.github.com" || spec.Path != "/repos/example-org/example-repo/*" {
 		t.Fatalf("normalized matcher = host %q path %q", spec.Host, spec.Path)
 	}
 	if spec.Port == nil || *spec.Port != 8443 {

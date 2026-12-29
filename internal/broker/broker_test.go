@@ -242,9 +242,9 @@ func TestOAuth2ClientCredentialsAuthBoundary(t *testing.T) {
 	auth := Auth{
 		Type:     "oauth2-client-credentials",
 		ClientID: "BLOCKS_CLIENT_ID", ClientSecret: "BLOCKS_CLIENT_SECRET",
-		TokenURL:        "https://auth.stigen.ai/oauth2/token",
+		TokenURL:        "https://auth.example.org/oauth2/token",
 		Scopes:          []string{"blocks:read", "blocks:write", "blocks:delete"},
-		Audience:        "infra-blocks-api",
+		Audience:        "example-api",
 		TokenAuthMethod: "client_secret_basic",
 		Headers: map[string]string{
 			"CF-Access-Client-Id":     "{{ CF_ACCESS_CLIENT_ID }}",

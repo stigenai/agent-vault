@@ -18,8 +18,8 @@ func TestSecretProvidersGitHubAppAndSPIFFEJWTSVIDLoadStrict(t *testing.T) {
 		t.Fatalf("providers = %#v", providers)
 	}
 	app, svid := providers[1], providers[2]
-	if app.Kind != "github-app" || app.AppID != "2954702" || app.InstallationID != "112589902" ||
-		app.PrivateKeyProvider != "onepassword" || app.PrivateKeyRef != "Personal Agents/nixfleet-axel/private_key" ||
+	if app.Kind != "github-app" || app.AppID != "123456" || app.InstallationID != "98765432" ||
+		app.PrivateKeyProvider != "onepassword" || app.PrivateKeyRef != "vault/item/private_key" ||
 		app.APIURL != "https://ghe.example/api/v3" {
 		t.Fatalf("github-app = %#v", app)
 	}
