@@ -111,7 +111,7 @@ func newFixture(t *testing.T, pkcs8 bool) *fixture {
 	}
 	clock := time.Now()
 	provider, err := New(Options{
-		AppID: "2954702", InstallationID: "112589902", APIURL: server.URL,
+		AppID: "123456", InstallationID: "98765432", APIURL: server.URL,
 		PrivateKeyProvider: "onepassword", PrivateKeyRef: keyRef, Keys: registry,
 		HTTPClient: server.Client(), Now: func() time.Time { return clock },
 	})
@@ -141,7 +141,7 @@ func TestMintsSignedJWTForInstallation(t *testing.T) {
 		if got := f.fetch(t, "token"); got != "ghs_token_1" {
 			t.Fatalf("token = %q", got)
 		}
-		if f.gh.lastPath != "POST /app/installations/112589902/access_tokens" {
+		if f.gh.lastPath != "POST /app/installations/98765432/access_tokens" {
 			t.Fatalf("request = %q", f.gh.lastPath)
 		}
 		parts := strings.Split(f.gh.lastJWT, ".")
@@ -167,7 +167,7 @@ func TestMintsSignedJWTForInstallation(t *testing.T) {
 			t.Fatalf("header = %v", header)
 		}
 		now := f.clock.Unix()
-		if claims.Iss != "2954702" || claims.Iat != now-60 || claims.Exp != now+540 {
+		if claims.Iss != "123456" || claims.Iat != now-60 || claims.Exp != now+540 {
 			t.Fatalf("claims = %+v (now %d)", claims, now)
 		}
 	}

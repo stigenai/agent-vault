@@ -26,10 +26,10 @@ kind = "github-app"
 ` + overrides
 }
 
-const githubAppValid = `app_id = "2954702"
-installation_id = "112589902"
+const githubAppValid = `app_id = "123456"
+installation_id = "98765432"
 private_key_provider = "onepassword"
-private_key_ref = "Personal Agents/nixfleet-axel/private_key"
+private_key_ref = "vault/item/private_key"
 `
 
 func TestGitHubAppProviderTOML(t *testing.T) {
@@ -39,8 +39,8 @@ func TestGitHubAppProviderTOML(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := result.Config.SecretProviders[1]
-	if got.Kind != "github-app" || got.AppID != "2954702" || got.InstallationID != "112589902" ||
-		got.PrivateKeyProvider != "onepassword" || got.PrivateKeyRef != "Personal Agents/nixfleet-axel/private_key" ||
+	if got.Kind != "github-app" || got.AppID != "123456" || got.InstallationID != "98765432" ||
+		got.PrivateKeyProvider != "onepassword" || got.PrivateKeyRef != "vault/item/private_key" ||
 		got.APIURL != "https://ghe.example/api/v3" {
 		t.Fatalf("provider = %#v", got)
 	}
