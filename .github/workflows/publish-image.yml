@@ -68,10 +68,9 @@ jobs:
         with:
           context: .
           file: Dockerfile
-          # Both, so the same pinned digest is schedulable on the amd64 gtr
-          # nodes and on arm64 hosts. Pushing two platforms publishes an OCI
-          # index; the digest the deployment pins is that index, and the
-          # kubelet picks the right child manifest per node.
+          # The same pinned digest works on amd64 and arm64 nodes.
+          # The two platforms share an OCI index. The deployment pins its
+          # digest. The kubelet selects the child manifest for each node.
           platforms: linux/amd64,linux/arm64
           push: true
           build-args: |
