@@ -23,7 +23,7 @@ import (
 	"github.com/Infisical/agent-vault/internal/secretprovider/contracttest"
 )
 
-const keyRef = "Personal Agents/app/private_key"
+const keyRef = "vault/item/private_key"
 
 // stubKeys is a fake key provider registered under the AWS kind (any
 // supported non-github-app kind will do).

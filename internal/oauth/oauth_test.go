@@ -349,10 +349,10 @@ func TestClientCredentialsBasicAuth(t *testing.T) {
 			t.Fatalf("audience = %q", got)
 		}
 		clientID, clientSecret, ok := r.BasicAuth()
-		if !ok || clientID != "six-city" || clientSecret != "secret" {
+		if !ok || clientID != "example-client" || clientSecret != "secret" {
 			t.Fatal("unexpected basic auth identity")
 		}
-		if r.Form.Get("client_id") != "six-city" || r.Form.Get("client_secret") != "" {
+		if r.Form.Get("client_id") != "example-client" || r.Form.Get("client_secret") != "" {
 			t.Fatal("client secret leaked into form body")
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -362,7 +362,7 @@ func TestClientCredentialsBasicAuth(t *testing.T) {
 
 	token, err := ClientCredentials(context.Background(), ClientCredentialsConfig{
 		Audience: "infra-blocks-api",
-		TokenURL: server.URL, ClientID: "six-city", ClientSecret: "secret",
+		TokenURL: server.URL, ClientID: "example-client", ClientSecret: "secret",
 		Scopes:          []string{"blocks:read", "blocks:write", "blocks:delete"},
 		TokenAuthMethod: "client_secret_basic",
 	})
@@ -383,7 +383,7 @@ func TestClientCredentialsDefaultsToPostAuth(t *testing.T) {
 		if _, _, ok := r.BasicAuth(); ok {
 			t.Fatal("default client authentication unexpectedly used basic auth")
 		}
-		if r.Form.Get("client_id") != "six-city" || r.Form.Get("client_secret") != "secret" {
+		if r.Form.Get("client_id") != "example-client" || r.Form.Get("client_secret") != "secret" {
 			t.Fatal("client credentials missing from form body")
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -392,7 +392,7 @@ func TestClientCredentialsDefaultsToPostAuth(t *testing.T) {
 	defer server.Close()
 
 	token, err := ClientCredentials(context.Background(), ClientCredentialsConfig{
-		TokenURL: server.URL, ClientID: "six-city", ClientSecret: "secret",
+		TokenURL: server.URL, ClientID: "example-client", ClientSecret: "secret",
 		Scopes: []string{"blocks:read"},
 	})
 	if err != nil {
@@ -411,7 +411,7 @@ func TestClientCredentialsRejectsNonExpiringToken(t *testing.T) {
 	defer server.Close()
 
 	_, err := ClientCredentials(context.Background(), ClientCredentialsConfig{
-		TokenURL: server.URL, ClientID: "six-city", ClientSecret: "secret",
+		TokenURL: server.URL, ClientID: "example-client", ClientSecret: "secret",
 		Scopes: []string{"blocks:read"},
 	})
 	if err == nil || !strings.Contains(err.Error(), "expiring bearer access token") {

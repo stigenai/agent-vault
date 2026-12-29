@@ -163,7 +163,7 @@ from = "env://FLEET_IMPORTED_TOKEN"
 
 func TestFleetImportRefreshSelectors(t *testing.T) {
 	cmd := newFleetTestCommand()
-	for _, value := range []string{"six-city-reviewer/GITHUB_INSTALLATION_TOKEN", "six-city-planner/GITHUB_INSTALLATION_TOKEN"} {
+	for _, value := range []string{"example-reviewer/GITHUB_INSTALLATION_TOKEN", "example-planner/GITHUB_INSTALLATION_TOKEN"} {
 		if err := cmd.Flags().Set("refresh-import", value); err != nil {
 			t.Fatal(err)
 		}
@@ -172,7 +172,7 @@ func TestFleetImportRefreshSelectors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(selectors) != 2 || selectors[0].Vault != "six-city-reviewer" || selectors[1].Vault != "six-city-planner" {
+	if len(selectors) != 2 || selectors[0].Vault != "example-reviewer" || selectors[1].Vault != "example-planner" {
 		t.Fatalf("refresh selectors = %#v", selectors)
 	}
 
