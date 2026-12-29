@@ -302,6 +302,14 @@ func TestBadKeyMaterialFailsClosed(t *testing.T) {
 	}
 }
 
+func TestParsePrivateKeyWhitespace(t *testing.T) {
+	pemBytes := append([]byte(" \t\r\n  "), newFixture(t, false).keys.value...)
+	pemBytes = append(pemBytes, " \t\r\n  "...)
+	if _, err := parsePrivateKey(pemBytes); err != nil {
+		t.Fatalf("key with surrounding whitespace rejected: %v", err)
+	}
+}
+
 // The trim must not copy the key: result.Wipe() clears only the original slice.
 func TestParsePrivateKeyTrimsWithoutCopy(t *testing.T) {
 	const padding = 1 << 20
