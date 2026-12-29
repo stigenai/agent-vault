@@ -306,7 +306,10 @@ func TestBadKeyMaterialFailsClosed(t *testing.T) {
 func TestParsePrivateKeyTrimsWithoutCopy(t *testing.T) {
 	const padding = 1 << 20
 	pad := bytes.Repeat([]byte(" "), padding)
-	pemBytes := bytes.Join([][]byte{pad, newFixture(t, false).keys.value, pad}, nil)
+	// pem.Decode ignores the tail. The tail stays after the trim, so a copy
+	// of the trimmed input is also large.
+	tail := bytes.Repeat([]byte("x"), padding)
+	pemBytes := bytes.Join([][]byte{pad, newFixture(t, false).keys.value, tail, pad}, nil)
 
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
