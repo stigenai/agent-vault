@@ -17,12 +17,14 @@ import (
 )
 
 type commandTestWrapper struct {
-	identity keywrap.Identity
-	fail     bool
+	identity  keywrap.Identity
+	fail      bool
+	wrapCalls int
 }
 
 func (w *commandTestWrapper) Identity() keywrap.Identity { return w.identity }
 func (w *commandTestWrapper) Wrap(_ context.Context, plaintext []byte, _ keywrap.Binding) (keywrap.WrappedDEK, error) {
+	w.wrapCalls++
 	if w.fail {
 		return keywrap.WrappedDEK{}, errors.New("provider unavailable")
 	}

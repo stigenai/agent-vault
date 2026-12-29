@@ -84,7 +84,40 @@ func TestPerformKeyRecoveryPromotesAndAuditsAtomically(t *testing.T) {
 	if err := db.UpdateAgentRole(ctx, actor.ID, "owner"); err != nil {
 		t.Fatal(err)
 	}
-	if err := performKeyRecovery(ctx, db, recovery, newPrimary, []byte(ageIdentity.String()), actor, spiffeID); err != nil {
+	path := filepath.Join(t.TempDir(), "identity.txt")
+	headers := "# created: 2026-01-01T00:00:00Z\n# public key: " + ageIdentity.Recipient().String() + "\n"
+	key := ageIdentity.String() + "\n"
+	readFile := func(content string) []byte {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		text, err := readRecoveryIdentity(&cobra.Command{}, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return text
+	}
+	newPrimary.wrapCalls = 0
+	for _, input := range []struct{ name, content string }{
+		{"comments only", headers},
+		{"two identities", headers + key + wrongIdentity.String() + "\n"},
+	} {
+		t.Run(input.name, func(t *testing.T) {
+			if err := performKeyRecovery(ctx, db, recovery, newPrimary, readFile(input.content), actor, spiffeID); err == nil {
+				t.Fatal("invalid identity file was accepted")
+			}
+			primary, err := db.GetPrimaryDEKWrapping(ctx)
+			if err != nil || primary.KeyID != "failed-key" {
+				t.Fatal("failed recovery did not preserve the primary")
+			}
+			events, err := db.ListKeyRecoveryEvents(ctx, 10)
+			if err != nil || len(events) != 0 || newPrimary.wrapCalls != 0 {
+				t.Fatal("failed recovery called the replacement wrapper or wrote an audit event")
+			}
+		})
+	}
+	if err := performKeyRecovery(ctx, db, recovery, newPrimary, readFile(headers+key), actor, spiffeID); err != nil {
 		t.Fatal(err)
 	}
 	primary, err = db.GetPrimaryDEKWrapping(ctx)
