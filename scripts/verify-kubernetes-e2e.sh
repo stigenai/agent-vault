@@ -108,6 +108,16 @@ wait_for_request_failure() {
   return 1
 }
 
+# With the containerd image store, "kind load docker-image" keeps an index that names
+# platforms that were not pulled, and the import fails. Save only the daemon platform.
+# "docker save --platform" needs Docker 28 or later.
+load_images() {
+  local platform
+  platform="linux/$(docker version --format '{{.Server.Arch}}')"
+  docker save --platform "$platform" --output "$tls_dir/images.tar" "$@"
+  kind load image-archive --name "$cluster_name" "$tls_dir/images.tar" >/dev/null
+}
+
 echo "creating disposable Kind cluster $cluster_name"
 stage="cluster creation"
 kind create cluster --name "$cluster_name" --config=- <<'KIND'
@@ -124,8 +134,7 @@ KIND
 for calico_image in "$calico_cni_image" "$calico_node_image" "$calico_controllers_image"; do
   docker pull --quiet "$calico_image" >/dev/null
 done
-kind load docker-image --name "$cluster_name" \
-  "$calico_cni_image" "$calico_node_image" "$calico_controllers_image" >/dev/null
+load_images "$calico_cni_image" "$calico_node_image" "$calico_controllers_image"
 kubectl --context "$context" apply --server-side \
   -f "https://raw.githubusercontent.com/projectcalico/calico/${calico_version}/manifests/calico.yaml" >/dev/null
 kubectl --context "$context" -n kube-system rollout status daemonset/calico-node --timeout=5m
@@ -154,8 +163,7 @@ docker build --quiet --tag "$image" . >/dev/null
 docker pull --quiet "$postgres_image" >/dev/null
 docker pull --quiet "$nginx_image" >/dev/null
 docker pull --quiet "$curl_image" >/dev/null
-kind load docker-image --name "$cluster_name" \
-  "$image" "$postgres_image" "$nginx_image" "$curl_image" >/dev/null
+load_images "$image" "$postgres_image" "$nginx_image" "$curl_image"
 
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -sha256 \
   -subj '/CN=Agent Vault E2E CA' \
