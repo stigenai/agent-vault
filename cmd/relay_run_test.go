@@ -70,11 +70,19 @@ func TestRunWorkloadChildPropagatesExitAndCancellation(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
+	ready := filepath.Join(t.TempDir(), "ready")
 	go func() {
-		time.Sleep(20 * time.Millisecond)
-		cancel()
+		defer cancel() // the deadline also cancels, so a broken child cannot hang the test
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(ready); err == nil {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
 	}()
-	err = runWorkloadChild(ctx, "/bin/sh", []string{"-c", "trap 'exit 42' TERM; while :; do sleep 1; done"}, []string{"PATH=/bin:/usr/bin"})
+	// The child makes the ready file only after it sets the trap.
+	err = runWorkloadChild(ctx, "/bin/sh", []string{"-c", `trap 'exit 42' TERM; : > "$1"; while :; do sleep 1; done`, "sh", ready}, []string{"PATH=/bin:/usr/bin"})
 	if !errors.As(err, &exitErr) || exitErr.Code != 42 {
 		t.Fatalf("cancelled child error = %#v, want code 42", err)
 	}
