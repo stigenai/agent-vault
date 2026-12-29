@@ -345,7 +345,7 @@ func TestClientCredentialsBasicAuth(t *testing.T) {
 		if got := r.Form.Get("scope"); got != "blocks:read blocks:write blocks:delete" {
 			t.Fatalf("scope = %q", got)
 		}
-		if got := r.Form.Get("audience"); got != "infra-blocks-api" {
+		if got := r.Form.Get("audience"); got != "example-api" {
 			t.Fatalf("audience = %q", got)
 		}
 		clientID, clientSecret, ok := r.BasicAuth()
@@ -361,7 +361,7 @@ func TestClientCredentialsBasicAuth(t *testing.T) {
 	defer server.Close()
 
 	token, err := ClientCredentials(context.Background(), ClientCredentialsConfig{
-		Audience: "infra-blocks-api",
+		Audience: "example-api",
 		TokenURL: server.URL, ClientID: "example-client", ClientSecret: "secret",
 		Scopes:          []string{"blocks:read", "blocks:write", "blocks:delete"},
 		TokenAuthMethod: "client_secret_basic",

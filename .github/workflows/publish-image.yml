@@ -28,7 +28,7 @@ concurrency:
 
 jobs:
   build:
-    # This public repository cannot resolve the private infra-blocks runner
+    # This public repository cannot resolve the private runner
     # router. GitHub-hosted runners are free for public repositories, and the
     # deployment's integrity boundary is the immutable image digest.
     runs-on: ubuntu-latest
