@@ -1,6 +1,7 @@
 package githubapp
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -13,6 +14,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -297,6 +299,24 @@ func TestBadKeyMaterialFailsClosed(t *testing.T) {
 	f.keys.value = []byte("not a pem")
 	if _, err := f.registry.Fetch(context.Background(), "axel", "token"); secretprovider.CodeOf(err) != secretprovider.CodeInvalidResponse {
 		t.Fatalf("err = %v, want invalid_response", err)
+	}
+}
+
+// The trim must not copy the key: result.Wipe() clears only the original slice.
+func TestParsePrivateKeyTrimsWithoutCopy(t *testing.T) {
+	const padding = 1 << 20
+	pad := bytes.Repeat([]byte(" "), padding)
+	pemBytes := bytes.Join([][]byte{pad, newFixture(t, false).keys.value, pad}, nil)
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := parsePrivateKey(pemBytes)
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatalf("padded key rejected: %v", err)
+	}
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated >= padding {
+		t.Fatalf("parsePrivateKey allocated %d bytes, want less than %d: it copied the PEM", allocated, padding)
 	}
 }
 
