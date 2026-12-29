@@ -11,6 +11,7 @@ Agent Vault never falls back from AWS KMS or OpenBao Transit to the offline reco
 - `encryption.primary_wrapper` names that new provider wrapper.
 - The CLI pod has the same database connectivity and server TOML as the broker.
 - SPIRE has issued the CLI pod an SVID whose exact SPIFFE ID belongs to an active Agent Vault instance owner.
+- `auth.trust_domains` lists the trust domain of that SVID. See [Owner check and audit actor](#owner-check-and-audit-actor).
 - The age private identity is mounted temporarily with mode `0600` or stricter, or supplied on standard input. Never add it to TOML, an environment variable, an argument, a container image, or a Kubernetes ConfigMap.
 - For AWS KMS, the pod has IRSA or EKS Pod Identity access to `Encrypt` and `Decrypt`. For OpenBao, its SVID is authorized for the configured certificate-auth role and Transit key.
 
@@ -90,7 +91,7 @@ The `recover`, `retire-password`, and `history` commands use the same check:
 
 `recover` and `retire-password` write the presented SPIFFE ID to the audit event after this check. `history` only reads events. It does not examine the actors of earlier events again.
 
-The audit actor does not prove who ran the command or who issued the SVID. The caller selects the config file, so the caller controls `auth.workload_api` and `auth.trust_domains`. A person with these two rights can supply an owner identity: database write access and control of the config file. The audit event then shows that ID. Limit write access to the database and to the server TOML. To prove who ran a command, use a record that the caller cannot change. An example is the audit log of your cluster or key provider.
+The audit actor does not prove who ran the command or who issued the SVID. The caller selects the config file and the environment. Thus the caller controls `auth.workload_api` and `auth.trust_domains`. The `AGENT_VAULT_AUTH_WORKLOAD_API` and `AGENT_VAULT_AUTH_TRUST_DOMAINS` environment variables override the file. A person with these two rights can supply an owner identity: database write access and control of these two settings. The audit event then shows that ID. Limit write access to the database, the server TOML and the environment of the CLI. To prove who ran a command, use a record that the caller cannot change. An example is the audit log of your cluster or key provider.
 
 ## Remove the password wrapping
 

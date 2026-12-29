@@ -150,10 +150,15 @@ func TestReadRecoveryIdentityRequiresPrivateFileOrStdin(t *testing.T) {
 }
 
 func TestOpenRecoveryRuntimeTrustDomain(t *testing.T) {
-	// The environment must not select another database. Setenv restores the value.
-	t.Setenv("DATABASE_URL", "")
-	if err := os.Unsetenv("DATABASE_URL"); err != nil {
-		t.Fatal(err)
+	// The environment must not override the config file. Setenv restores each value.
+	for _, name := range []string{
+		"DATABASE_URL", "AGENT_VAULT_SQLITE_PATH",
+		"AGENT_VAULT_AUTH_MODE", "AGENT_VAULT_AUTH_WORKLOAD_API", "AGENT_VAULT_AUTH_TRUST_DOMAINS",
+	} {
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
 	}
 	const (
 		owner   = "spiffe://sub.cluster.example/ns/operators/sa/recovery"
@@ -172,6 +177,10 @@ func TestOpenRecoveryRuntimeTrustDomain(t *testing.T) {
 	}
 	defer db.Close()
 	if _, err := db.BootstrapSPIFFEOwners(ctx, []string{owner, revoked, member}); err != nil {
+		t.Fatal(err)
+	}
+	ownerAgent, err := db.GetAgentBySPIFFEID(ctx, owner)
+	if err != nil {
 		t.Fatal(err)
 	}
 	revokedAgent, err := db.GetAgentBySPIFFEID(ctx, revoked)
@@ -224,7 +233,7 @@ func TestOpenRecoveryRuntimeTrustDomain(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if runtime.spiffeID != tc.id || runtime.actor.SPIFFEID != tc.id || runtime.actor.Role != "owner" {
+			if runtime.spiffeID != tc.id || runtime.actor.ID != ownerAgent.ID || runtime.actor.SPIFFEID != tc.id || runtime.actor.Role != "owner" {
 				t.Fatalf("spiffeID = %q, actor = %#v", runtime.spiffeID, runtime.actor)
 			}
 		})
