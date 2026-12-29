@@ -60,7 +60,10 @@ agent-vault owner key-recovery recover \
   --confirm-recovery
 ```
 
-For standard input, use `--identity-file -`. The command:
+Use an age-keygen file or supply its contents on standard input with `--identity-file -`.
+The input must contain exactly one X25519 private key. The command ignores blank lines and lines that start with `#` after it removes surrounding spaces.
+
+The command:
 
 1. obtains the live SVID from `auth.workload_api` and verifies its exact database actor is active with owner role;
 2. decrypts only the selected age wrapping and verifies the recovered DEK against the instance sentinel;

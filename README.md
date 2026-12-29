@@ -105,6 +105,8 @@ export AGENT_VAULT_MASTER_PASSWORD=your-password
 agent-vault server -d
 ```
 
+See the [offline key recovery guide](docs/self-hosting/key-recovery.mdx) for the age identity file format.
+
 You can also deploy Agent Vault with Docker:
 
 ```bash

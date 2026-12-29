@@ -75,7 +75,18 @@ func Recover(wrapped keywrap.WrappedDEK, identityText []byte, binding keywrap.Bi
 	if wrapped.KeyVersion != "age-v1" || len(wrapped.Ciphertext) == 0 || len(wrapped.Ciphertext) > 1<<20 {
 		return nil, errors.New("age recovery wrapping metadata is invalid")
 	}
-	identity, err := age.ParseX25519Identity(strings.TrimSpace(string(identityText)))
+	var key []byte
+	for line := range bytes.Lines(identityText) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 || line[0] == '#' {
+			continue
+		}
+		if key != nil {
+			return nil, errors.New("age recovery identity is invalid")
+		}
+		key = line
+	}
+	identity, err := age.ParseX25519Identity(string(key))
 	if err != nil {
 		return nil, errors.New("age recovery identity is invalid")
 	}
