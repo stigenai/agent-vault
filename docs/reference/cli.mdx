@@ -1155,6 +1155,8 @@ Password changes only re-wrap the encryption key (one database row). No credenti
     agent-vault owner key-recovery retire-password --config <path> --confirm-retire
     ```
 
+    If the process dies during SQLite VACUUM, correct the cause and run `retire-password` again. Do this even if the password copy is already gone.
+
     Remove the password-wrapped copy of the DEK after a provider wrapper is primary. It requires an SVID of an active instance owner. It never runs automatically, because a rollback to password unlock needs the copy. Old backups still contain the copy. See [Remove the password wrapping](/self-hosting/key-recovery#remove-the-password-wrapping).
 
     | Flag | Description |
