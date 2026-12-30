@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -247,6 +248,8 @@ func keyState(t *testing.T, f *fleetStartFixture) (hasRecord, hasKeyCopy bool, w
 	return true, record.DEKPlaintext != nil || record.DEKCiphertext != nil, len(rows)
 }
 
+var ownerHint = regexp.MustCompile(`No owner account exists\..*create the owner at the prompt\.`)
+
 // An empty database, no master password and no terminal: the key provider
 // wraps the new data key.
 func TestFleetApplyOnStartWithKeyProvider(t *testing.T) {
@@ -266,7 +269,8 @@ func TestFleetApplyOnStartWithKeyProvider(t *testing.T) {
 		if got := s.fetch(t, f); got != fleetStartValue {
 			t.Fatalf("FetchSecret = %q", got)
 		}
-		if strings.Contains(s.output.String(), "password") {
+		// The "no owner" hint names the password options. It is not a question.
+		if strings.Contains(ownerHint.ReplaceAllString(s.output.String(), ""), "password") {
 			t.Fatalf("server asked for a password\n%s", s.output)
 		}
 		s.stop()
