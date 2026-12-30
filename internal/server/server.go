@@ -113,6 +113,8 @@ type Server struct {
 
 	// closeFirstRegistration: see RuntimeOptions.
 	closeFirstRegistration bool
+	// suppliedInstance: a managed resource existed at the last owner check.
+	suppliedInstance atomic.Bool
 }
 
 type readinessCheck struct {
@@ -1136,10 +1138,6 @@ func healthProbePath(path string) bool {
 	}
 }
 
-// requireInitialized returns 503 when no owner account exists yet.
-// In multi-instance (Postgres HA) deployments another instance may have
-// handled registration, so we re-check the DB when the in-memory flag is
-// false, throttled to once every 2 seconds to avoid per-request queries.
 func (s *Server) requireLegacyAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.authMode == "spiffe" {
@@ -1150,6 +1148,32 @@ func (s *Server) requireLegacyAuth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// refreshSupplied records if a fleet file supplied the instance. A failed read
+// counts as supplied, as in the registration refusal.
+func (s *Server) refreshSupplied(ctx context.Context) {
+	managed, err := s.store.ListManagedResources(ctx)
+	s.suppliedInstance.Store(err != nil || len(managed) > 0)
+}
+
+func (s *Server) firstRegistrationIsClosed() bool {
+	return s.closeFirstRegistration || s.suppliedInstance.Load()
+}
+
+// noOwnerMessage names a way to make the first owner. It does no query.
+func (s *Server) noOwnerMessage() string {
+	switch {
+	case s.authMode == "spiffe":
+		return "No active SPIFFE owner exists; one-time bootstrap cannot be replayed."
+	case s.firstRegistrationIsClosed():
+		return "No owner account exists. " + firstRegistrationClosed
+	}
+	return "No owner account exists. Run 'agent-vault auth register' to create the first account."
+}
+
+// requireInitialized returns 503 when no owner account exists yet.
+// In multi-instance (Postgres HA) deployments another instance may have
+// handled registration, so we re-check the DB when the in-memory flag is
+// false, throttled to once every 2 seconds to avoid per-request queries.
 func (s *Server) requireInitialized(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !s.initialized {
@@ -1157,7 +1181,7 @@ func (s *Server) requireInitialized(next http.HandlerFunc) http.HandlerFunc {
 			if now-s.lastInitCheck.Load() < 2000 {
 				jsonStatus(w, http.StatusServiceUnavailable, map[string]string{
 					"error":   "not_initialized",
-					"message": "No owner account exists. Run 'agent-vault auth register' to create the first account.",
+					"message": s.noOwnerMessage(),
 				})
 				return
 			}
@@ -1165,13 +1189,10 @@ func (s *Server) requireInitialized(next http.HandlerFunc) http.HandlerFunc {
 			if count, err := s.store.CountAllOwners(r.Context()); err == nil && count > 0 {
 				s.initialized = true
 			} else {
-				message := "No owner account exists. Run 'agent-vault auth register' to create the first account."
-				if s.authMode == "spiffe" {
-					message = "No active SPIFFE owner exists; one-time bootstrap cannot be replayed."
-				}
+				s.refreshSupplied(r.Context())
 				jsonStatus(w, http.StatusServiceUnavailable, map[string]string{
 					"error":   "not_initialized",
-					"message": message,
+					"message": s.noOwnerMessage(),
 				})
 				return
 			}
@@ -1271,10 +1292,18 @@ func (s *Server) Start() error {
 		go s.infisicalDynamic.SweepOrphans(pruneCtx)
 	}
 
+	if !s.initialized {
+		s.refreshSupplied(context.Background())
+	}
+
 	errCh := make(chan error, 1)
 	go func() {
 		fmt.Printf("Agent Vault server listening on %s\n", s.baseURL)
-		if !s.initialized {
+		switch {
+		case s.initialized:
+		case s.firstRegistrationIsClosed():
+			fmt.Println(s.noOwnerMessage())
+		default:
 			fmt.Printf("Run `agent-vault auth register` or visit %s to create the owner account\n", s.baseURL)
 		}
 		if err := s.serve(httpLn); err != nil && err != http.ErrServerClosed {
