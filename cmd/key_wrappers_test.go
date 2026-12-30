@@ -80,7 +80,8 @@ func TestStartEventsReplicas(t *testing.T) {
 				"first":    &commandTestWrapper{identity: keywrap.Identity{Provider: "test-kms", KeyID: "first"}},
 				"recovery": recovery,
 			}
-			for _, primary := range []string{"first", "second", "second"} {
+			eventIDs := make(map[string]bool)
+			for phase, primary := range []string{"first", "second", "second"} {
 				if primary == "second" {
 					wrappers["second"] = &commandTestWrapper{identity: keywrap.Identity{Provider: "test-kms", KeyID: "second"}}
 				}
@@ -109,6 +110,22 @@ func TestStartEventsReplicas(t *testing.T) {
 				events, err := replicas[0].(store.KeyRecoveryStore).ListKeyRecoveryEvents(context.Background(), 20)
 				if err != nil || len(events) != want {
 					t.Fatalf("%s: event count = %d, want %d, error = %v", primary, len(events), want, err)
+				}
+				for _, event := range events {
+					if eventIDs[event.ID] {
+						continue
+					}
+					if phase == 2 {
+						t.Fatalf("repeat start wrote audit event %s", event.ID)
+					}
+					if phase == 1 && (event.ActorID != "server-start" ||
+						event.RecoveryKeyID != "first" || event.NewPrimaryKeyID != "second") {
+						t.Fatalf("rotation audit event = %+v, want server-start from first to second", event)
+					}
+					eventIDs[event.ID] = true
+				}
+				if len(eventIDs) != want {
+					t.Fatalf("%s: audit history changed, saw %d distinct IDs, want %d", primary, len(eventIDs), want)
 				}
 			}
 		})
