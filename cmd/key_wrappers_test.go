@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,7 +25,7 @@ import (
 type commandTestWrapper struct {
 	identity  keywrap.Identity
 	fail      bool
-	wrapCalls int
+	wrapCalls atomic.Int64
 }
 
 func TestStartEventsReplicas(t *testing.T) {
@@ -174,7 +175,7 @@ func TestStartEventFailureLeavesNoRow(t *testing.T) {
 
 func (w *commandTestWrapper) Identity() keywrap.Identity { return w.identity }
 func (w *commandTestWrapper) Wrap(_ context.Context, plaintext []byte, _ keywrap.Binding) (keywrap.WrappedDEK, error) {
-	w.wrapCalls++
+	w.wrapCalls.Add(1)
 	if w.fail {
 		return keywrap.WrappedDEK{}, errors.New("provider unavailable")
 	}

@@ -110,7 +110,11 @@ func TestPerformKeyRecoveryPromotesAndAuditsAtomically(t *testing.T) {
 		}
 		return text
 	}
-	newPrimary.wrapCalls = 0
+	baselineEvents, err := db.ListKeyRecoveryEvents(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newPrimary.wrapCalls.Store(0)
 	for _, input := range []struct{ name, content string }{
 		{"comments only", headers},
 		{"two identities", headers + key + wrongIdentity.String() + "\n"},
@@ -124,7 +128,7 @@ func TestPerformKeyRecoveryPromotesAndAuditsAtomically(t *testing.T) {
 				t.Fatal("failed recovery did not preserve the primary")
 			}
 			events, err := db.ListKeyRecoveryEvents(ctx, 10)
-			if err != nil || len(events) != 0 || newPrimary.wrapCalls != 0 {
+			if err != nil || len(events) != len(baselineEvents) || newPrimary.wrapCalls.Load() != 0 {
 				t.Fatal("failed recovery called the replacement wrapper or wrote an audit event")
 			}
 		})
