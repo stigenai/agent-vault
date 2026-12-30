@@ -5,6 +5,7 @@
 package githubapp
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -241,7 +242,7 @@ func (p *Provider) signedJWT(ctx context.Context) (string, error) {
 }
 
 func parsePrivateKey(pemBytes []byte) (*rsa.PrivateKey, error) {
-	block, _ := pem.Decode([]byte(strings.TrimSpace(string(pemBytes))))
+	block, _ := pem.Decode(bytes.TrimSpace(pemBytes))
 	if block == nil {
 		return nil, errors.New("no PEM block")
 	}
