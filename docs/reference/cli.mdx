@@ -1157,7 +1157,7 @@ Password changes only re-wrap the encryption key (one database row). No credenti
 
     If the process dies during SQLite VACUUM, correct the cause and run `retire-password` again. Do this even if the password copy is already gone.
 
-    Remove the password-wrapped copy of the DEK after a provider wrapper is primary. It requires an SVID of an active instance owner. It never runs automatically, because a rollback to password unlock needs the copy. Old backups still contain the copy. See [Remove the password wrapping](/self-hosting/key-recovery#remove-the-password-wrapping).
+    Remove the password-wrapped copy of the DEK after a provider wrapper is primary. It requires an SVID of an active instance owner in a trust domain that `auth.trust_domains` lists. This check does not [prove who ran the command](/self-hosting/key-recovery#owner-check-and-audit-actor). It never runs automatically, because a rollback to password unlock needs the copy. Old backups still contain the copy. See [Remove the password wrapping](/self-hosting/key-recovery#remove-the-password-wrapping).
 
     | Flag | Description |
     |------|-------------|

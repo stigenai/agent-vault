@@ -105,6 +105,8 @@ export AGENT_VAULT_MASTER_PASSWORD=your-password
 agent-vault server -d
 ```
 
+See the [offline key recovery guide](docs/self-hosting/key-recovery.mdx) for the age identity file format.
+
 You can also deploy Agent Vault with Docker:
 
 ```bash
@@ -199,6 +201,10 @@ Migrate existing data with `agent-vault migrate-db --to postgres://...` before s
 ## Fleet file at server start
 
 With `fleet.apply_on_start` in the server TOML, the server applies a fleet file before it opens its listeners, with no login. See [Runtime configuration](https://docs.agent-vault.dev/self-hosting/runtime-configuration#fleet-load-at-server-start).
+
+## Encryption key recovery
+
+The offline `owner key-recovery` commands accept only an SVID of an active instance owner in a trust domain that `auth.trust_domains` lists. See the [key recovery guide](https://docs.agent-vault.dev/self-hosting/key-recovery) for the procedure and for what the audit actor proves.
 
 ## Substrate egress credential provider
 
