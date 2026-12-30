@@ -349,7 +349,7 @@ A load does not notice an owner who registered before it. Set `fleet.apply_on_st
 
 In `legacy` and `hybrid` mode, an instance can have managed resources and only an agent as owner. The server then refuses the registration of the first user. It also does not ask for an owner on a terminal. The agent owner must invite that user:
 
-- With its token, the agent sends `POST /v1/users/invites` with the body `{"email": "<email>"}`. Add `"role": "owner"` if the user must be an owner. The response gives the `invite_link`.
+- With its token, the agent sends `POST /v1/users/invites` with the body `{"email": "<email>"}`. Add `"role": "owner"` if the user must be an owner. If the server sends the invite email, the response has no `invite_link`. If SMTP is not configured or the send fails, the response gives the `invite_link`.
 - In `hybrid` mode with a SPIFFE workload identity, the agent can use `agent-vault user invite <email>` (add `--role owner` for an owner). This command does not read `AGENT_VAULT_TOKEN`.
 
 A `reference` credential gets its value from the provider after the server starts. Until then, `/health/ready` reports `credential sources unavailable`, and the Substrate provider returns `Unavailable`.

@@ -514,7 +514,7 @@ description: "Complete reference for all Agent Vault CLI commands."
     agent-vault user invite <email> [flags]
     ```
 
-    Invite a user to the Agent Vault instance. Sends an HTML email with an acceptance link if SMTP is configured; always returns the `invite_link` in the response. Any authenticated user can create invites. Invites optionally pre-assign vault access.
+    Invite a user to the Agent Vault instance. Sends an HTML email with an acceptance link if SMTP is configured. If SMTP is not configured or the send fails, the response gives the `invite_link` and the command prints it. Any authenticated user can create invites. Invites optionally pre-assign vault access.
 
     | Flag | Default | Description |
     |------|---------|-------------|
