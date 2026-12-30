@@ -5,8 +5,86 @@ import (
 	"context"
 	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func TestPutDEKWrappingFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name, setup, restore, want string
+	}{
+		{name: "begin", want: "beginning DEK wrapping write:"},
+		{name: "lock", setup: `CREATE TRIGGER fault BEFORE UPDATE OF id ON master_key
+			BEGIN SELECT RAISE(ABORT, 'test fault'); END`, want: "locking master key:"},
+		{name: "primary read", setup: "ALTER TABLE dek_wrappings RENAME TO saved_wrappings",
+			restore: "ALTER TABLE saved_wrappings RENAME TO dek_wrappings", want: "selecting primary DEK wrapping:"},
+		{name: "nil input", want: "a non-retired DEK wrapping is required"},
+		{name: "insert", setup: `CREATE TRIGGER fault BEFORE INSERT ON dek_wrappings
+			BEGIN SELECT RAISE(ABORT, 'test fault'); END`, want: "inserting DEK wrapping:"},
+		{name: "stored row read", setup: `CREATE TRIGGER fault AFTER INSERT ON dek_wrappings
+			BEGIN DELETE FROM dek_wrappings WHERE id = NEW.id; END`, want: "selecting stored DEK wrapping:"},
+		{name: "promotion", setup: `CREATE TRIGGER fault BEFORE UPDATE OF status ON dek_wrappings
+			WHEN NEW.status = 'primary' BEGIN SELECT RAISE(ABORT, 'test fault'); END`, want: "promoting DEK wrapping:"},
+		{name: "commit", setup: `CREATE TABLE deferred_fault (
+			id INTEGER REFERENCES master_key(id) DEFERRABLE INITIALLY DEFERRED);
+			CREATE TRIGGER fault AFTER INSERT ON key_recovery_events
+			BEGIN INSERT INTO deferred_fault VALUES (2); END`, want: "committing DEK wrapping write:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			db, err := Open(filepath.Join(t.TempDir(), "fault.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			master, initial := firstKey()
+			initial.Status = DEKWrappingActive
+			if err := db.SetMasterKeyRecord(ctx, master); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.PutDEKWrapping(ctx, initial, true, "server-start"); err != nil {
+				t.Fatal(err)
+			}
+			if tc.setup != "" {
+				if _, err := db.db.Exec(tc.setup); err != nil {
+					t.Fatal(err)
+				}
+			}
+			callCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			if tc.name == "begin" {
+				cancel()
+			}
+			_, next := firstKey()
+			next.KeyID, next.Status = "next", DEKWrappingActive
+			if tc.name == "nil input" {
+				next = nil
+			}
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					t.Fatalf("write panicked instead of returning %q: %v", tc.want, recovered)
+				}
+			}()
+			err = db.PutDEKWrapping(callCtx, next, tc.name != "stored row read", "server-start")
+			if err == nil || !strings.HasPrefix(err.Error(), tc.want) {
+				t.Fatalf("write error = %v, want prefix %q", err, tc.want)
+			}
+			if tc.restore != "" {
+				if _, err := db.db.Exec(tc.restore); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rows, err := db.ListDEKWrappings(ctx, true)
+			if err != nil || len(rows) != 1 || rows[0].ID != initial.ID || rows[0].Status != DEKWrappingPrimary {
+				t.Fatalf("failed write changed the wrappings: count = %d, error = %v", len(rows), err)
+			}
+			events, err := db.ListKeyRecoveryEvents(ctx, 10)
+			if err != nil || len(events) != 1 {
+				t.Fatalf("event count = %d, error = %v", len(events), err)
+			}
+		})
+	}
+}
 
 func TestPutDEKWrappingState(t *testing.T) {
 	ctx := context.Background()
