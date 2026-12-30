@@ -536,6 +536,35 @@ func refuseFirstRegistration(t *testing.T, s *fleetStartServer) {
 	}
 }
 
+// With no fleet load, the start print depends on the presence of an owner.
+func TestStartPrintOwnerHint(t *testing.T) {
+	f := newFleetStartFixture(t)
+	f.settingOff = true
+
+	open := f.start(t, "")
+	open.waitReady(t)
+	response, err := http.Post("http://"+open.httpAddr+"/v1/auth/register", "application/json",
+		strings.NewReader(`{"email":"first@example.com","password":"long-enough-password"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	open.stop() // the output is complete after the process ends
+	if !strings.Contains(open.output.String(), "or visit http://"+open.httpAddr) {
+		t.Fatalf("no register hint\n%s", open.output)
+	}
+	if _, owners, _ := fleetStartCounts(t, f); owners != 1 {
+		t.Fatalf("owners = %d, register status %d", owners, response.StatusCode)
+	}
+
+	owned := f.start(t, "")
+	owned.waitReady(t)
+	owned.stop()
+	if strings.Contains(owned.output.String(), "owner account") {
+		t.Fatalf("owner hint on a server with an owner\n%s", owned.output)
+	}
+}
+
 func TestFleetApplyOnStartFailuresExit(t *testing.T) {
 	cases := map[string]struct {
 		write func(t *testing.T, f *fleetStartFixture)
