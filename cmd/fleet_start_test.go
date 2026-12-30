@@ -487,14 +487,34 @@ func TestFleetApplyOnStart(t *testing.T) {
 	// With the fleet load, no person claims the instance over HTTP. The loaded
 	// values stay, so this is also true after the setting is off.
 	refuseFirstRegistration(t, second)
+	namesAWayForTheFirstOwner(t, second)
 	second.stop()
 	f.settingOff = true
 	third := f.start(t, "")
 	third.waitReady(t)
 	refuseFirstRegistration(t, third)
+	namesAWayForTheFirstOwner(t, third)
 	third.stop()
 	if users, _, _ := fleetStartCounts(t, f); users != 0 {
 		t.Fatalf("users = %d", users)
+	}
+}
+
+// The start print and the login error must not name the refused registration.
+func namesAWayForTheFirstOwner(t *testing.T, s *fleetStartServer) {
+	t.Helper()
+	const way = "create the owner at the prompt"
+	if out := s.output.String(); strings.Contains(out, "auth register") || !strings.Contains(out, way) {
+		t.Fatalf("start print:\n%s", out)
+	}
+	response, err := http.Post("http://"+s.httpAddr+"/v1/auth/login", "application/json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	body, _ := io.ReadAll(response.Body)
+	if response.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(body), way) {
+		t.Fatalf("login: %d %s", response.StatusCode, body)
 	}
 }
 
