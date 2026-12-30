@@ -195,7 +195,6 @@ type KeyWrappingStore interface {
 	DEKWrappingStore
 	GetMasterKeyRecord(context.Context) (*MasterKeyRecord, error)
 	GetOrCreateSetting(context.Context, string, string) (string, error)
-	PromoteDEKWrapping(context.Context, string, bool) error
 	PutDEKWrapping(ctx context.Context, record *DEKWrappingRecord, primary bool, actor string) error
 	TruncateWAL(context.Context) error
 }
@@ -221,7 +220,6 @@ type KeyRecoveryStore interface {
 	KeyWrappingStore
 	PromoteDEKWrappingWithRecoveryAudit(context.Context, string, KeyRecoveryEvent) error
 	ListKeyRecoveryEvents(context.Context, int) ([]KeyRecoveryEvent, error)
-	RecordKeyRecoveryEvent(context.Context, KeyRecoveryEvent) error
 	RemovePasswordDEKWrapping(context.Context, string, KeyRecoveryEvent) (bool, error)
 	ScrubDeletedData(context.Context) error
 }

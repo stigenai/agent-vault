@@ -78,18 +78,9 @@ func reportWrappingChanges(ctx context.Context, out io.Writer, persistence store
 		fmt.Fprintf(out, "warning: cannot report encryption wrapper changes: %v\n", err)
 		return
 	}
-	var oldPrimary, primary store.DEKWrappingRecord
 	status := make(map[string]string, len(before))
 	for _, row := range before {
 		status[row.ID] = row.Status
-		if row.Status == store.DEKWrappingPrimary {
-			oldPrimary = row
-		}
-	}
-	for _, row := range after {
-		if row.Status == store.DEKWrappingPrimary {
-			primary = row
-		}
 	}
 	for _, row := range after {
 		if status[row.ID] == row.Status {
@@ -102,20 +93,6 @@ func reportWrappingChanges(ctx context.Context, out io.Writer, persistence store
 			}
 		}
 		fmt.Fprintf(out, "encryption wrapper stored or changed: name=%q kind=%s key=%s status=%s\n", name, row.Provider, row.KeyID, row.Status)
-		// The event uses the key recovery history: the changed row takes the
-		// place of the recovery wrapper. A new primary shows the old one there.
-		changed := row
-		if row.ID == primary.ID && oldPrimary.ID != "" {
-			changed = oldPrimary
-		}
-		if err := persistence.RecordKeyRecoveryEvent(ctx, store.KeyRecoveryEvent{
-			ActorID: serverStartActor, ActorSPIFFEID: serverStartActor,
-			RecoveryWrappingID: changed.ID, RecoveryProvider: changed.Provider, RecoveryKeyID: changed.KeyID,
-			NewPrimaryWrappingID: primary.ID, NewPrimaryProvider: primary.Provider,
-			NewPrimaryKeyID: primary.KeyID, NewPrimaryKeyVersion: primary.KeyVersion,
-		}); err != nil {
-			fmt.Fprintf(out, "warning: cannot write the audit event: %v\n", err)
-		}
 	}
 }
 
@@ -171,7 +148,7 @@ func unlockWithWrappers(cmd *cobra.Command, db store.Store, passwordStdin bool, 
 			fmt.Fprintln(cmd.ErrOrStderr(), "warning: a master password is set, but the password wrapping of the encryption key was removed. The password has no effect. Remove it from the configuration.")
 		}
 		if currentWrapper.Identity() != primaryWrapper.Identity() {
-			if _, err := keywrap.EnsurePrimary(ctx, persistence, primaryWrapper, masterKey.Key(), binding); err != nil {
+			if _, err := keywrap.EnsurePrimary(ctx, persistence, primaryWrapper, masterKey.Key(), binding, serverStartActor); err != nil {
 				masterKey.Wipe()
 				return nil, fmt.Errorf("rotate DEK to configured primary wrapper: %w", err)
 			}
@@ -190,7 +167,7 @@ func unlockWithWrappers(cmd *cobra.Command, db store.Store, passwordStdin bool, 
 	if err != nil {
 		return nil, err
 	}
-	if _, err := keywrap.EnsurePrimary(ctx, persistence, primaryWrapper, masterKey.Key(), binding); err != nil {
+	if _, err := keywrap.EnsurePrimary(ctx, persistence, primaryWrapper, masterKey.Key(), binding, serverStartActor); err != nil {
 		masterKey.Wipe()
 		return nil, fmt.Errorf("migrate DEK to configured primary wrapper: %w", err)
 	}
@@ -198,7 +175,7 @@ func unlockWithWrappers(cmd *cobra.Command, db store.Store, passwordStdin bool, 
 		if name == encryption.PrimaryWrapper {
 			continue
 		}
-		if _, err := keywrap.EnsureAdditional(ctx, persistence, wrapper, masterKey.Key(), binding); err != nil {
+		if _, err := keywrap.EnsureAdditional(ctx, persistence, wrapper, masterKey.Key(), binding, serverStartActor); err != nil {
 			masterKey.Wipe()
 			return nil, fmt.Errorf("add DEK wrapping %q: %w", name, err)
 		}
@@ -232,7 +209,7 @@ func addMissingRecoveryWrappings(ctx context.Context, persistence store.KeyWrapp
 		if identity.Provider != ageProvider || stored {
 			continue
 		}
-		if _, err := keywrap.EnsureAdditional(ctx, persistence, wrapper, dek, binding); err != nil {
+		if _, err := keywrap.EnsureAdditional(ctx, persistence, wrapper, dek, binding, serverStartActor); err != nil {
 			return fmt.Errorf("add DEK wrapping %q: %w", name, err)
 		}
 	}

@@ -24,7 +24,7 @@ const firstKeySetupLock = "first-key-setup"
 
 // providerKeyStore writes the first key record and wrapping in one step.
 type providerKeyStore interface {
-	CreateProviderKey(ctx context.Context, record *store.MasterKeyRecord, wrapping *store.DEKWrappingRecord) error
+	CreateProviderKey(ctx context.Context, record *store.MasterKeyRecord, wrapping *store.DEKWrappingRecord, actor string) error
 }
 
 // isTerminal is a variable so that a test can act as a terminal.
@@ -135,7 +135,7 @@ func setupKeyWithProvider(ctx context.Context, db store.Store, persistence store
 	err = creator.CreateProviderKey(ctx, verificationToStoreRecord(verification), &store.DEKWrappingRecord{
 		Provider: wrapper.Identity().Provider, KeyID: wrapper.Identity().KeyID,
 		KeyVersion: wrapped.KeyVersion, WrappedDEK: wrapped.Ciphertext, VerifiedAt: time.Now().UTC(),
-	})
+	}, serverStartActor)
 	if errors.Is(err, store.ErrKeyExists) {
 		// A second process made the key. The caller unlocks that one.
 		return nil
@@ -162,7 +162,7 @@ func recoverPrimary(ctx context.Context, record *store.MasterKeyRecord, persiste
 		return err
 	}
 	defer dataKey.Wipe()
-	if _, err := keywrap.EnsurePrimary(ctx, persistence, wrappers[primary], dataKey.Key(), binding); err != nil {
+	if _, err := keywrap.EnsurePrimary(ctx, persistence, wrappers[primary], dataKey.Key(), binding, serverStartActor); err != nil {
 		return fmt.Errorf("wrap the DEK: %w", err)
 	}
 	return ensureAdditionalWrappers(ctx, persistence, wrappers, primary, dataKey.Key(), binding)
@@ -193,7 +193,7 @@ func ensureAdditionalWrappers(ctx context.Context, persistence store.KeyWrapping
 		if name == primary {
 			continue
 		}
-		if _, err := keywrap.EnsureAdditional(ctx, persistence, wrapper, dek, binding); err != nil {
+		if _, err := keywrap.EnsureAdditional(ctx, persistence, wrapper, dek, binding, serverStartActor); err != nil {
 			return fmt.Errorf("add DEK wrapping %q: %w", name, err)
 		}
 	}

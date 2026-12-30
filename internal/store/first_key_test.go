@@ -159,7 +159,7 @@ func TestCreateProviderKey(t *testing.T) {
 	defer func() { _ = db.Close() }()
 
 	record, wrapping := firstKey()
-	if err := db.CreateProviderKey(ctx, record, wrapping); err != nil {
+	if err := db.CreateProviderKey(ctx, record, wrapping, "server-start"); err != nil {
 		t.Fatal(err)
 	}
 	primary, err := db.GetPrimaryDEKWrapping(ctx)
@@ -168,7 +168,7 @@ func TestCreateProviderKey(t *testing.T) {
 	}
 	second, secondWrapping := firstKey()
 	second.Sentinel = []byte("other")
-	if err := db.CreateProviderKey(ctx, second, secondWrapping); !errors.Is(err, ErrKeyExists) {
+	if err := db.CreateProviderKey(ctx, second, secondWrapping, "server-start"); !errors.Is(err, ErrKeyExists) {
 		t.Fatalf("second create: %v", err)
 	}
 	stored, err := db.GetMasterKeyRecord(ctx)
@@ -213,7 +213,7 @@ func TestCreateProviderKeyRefusesEncryptedData(t *testing.T) {
 				t.Fatal(err)
 			}
 			record, wrapping := firstKey()
-			if err := db.CreateProviderKey(ctx, record, wrapping); !errors.Is(err, ErrKeyRowsLost) {
+			if err := db.CreateProviderKey(ctx, record, wrapping, "server-start"); !errors.Is(err, ErrKeyRowsLost) {
 				t.Fatalf("err = %v", err)
 			}
 			if _, err := db.GetPrimaryDEKWrapping(ctx); !errors.Is(err, sql.ErrNoRows) {
@@ -247,7 +247,7 @@ func TestCreateProviderKeyConcurrent(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			record, wrapping := firstKey()
-			results <- db.CreateProviderKey(context.Background(), record, wrapping)
+			results <- db.CreateProviderKey(context.Background(), record, wrapping, "server-start")
 		}()
 	}
 	wg.Wait()
@@ -277,7 +277,7 @@ func TestPostgresHACreateProviderKey(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			record, wrapping := firstKey()
-			results <- db.CreateProviderKey(ctx, record, wrapping)
+			results <- db.CreateProviderKey(ctx, record, wrapping, "server-start")
 		}()
 	}
 	wg.Wait()
@@ -298,7 +298,7 @@ func TestPostgresHACreateProviderKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	record, wrapping := firstKey()
-	if err := replicas[0].CreateProviderKey(ctx, record, wrapping); !errors.Is(err, ErrKeyRowsLost) {
+	if err := replicas[0].CreateProviderKey(ctx, record, wrapping, "server-start"); !errors.Is(err, ErrKeyRowsLost) {
 		t.Fatalf("lost wrappings: %v", err)
 	}
 }

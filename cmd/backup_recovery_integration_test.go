@@ -60,7 +60,7 @@ func TestPostgresBackupRestoreAndExplicitRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	primaryWrapper := &commandTestWrapper{identity: keywrap.Identity{Provider: "test-kms", KeyID: "backup-primary"}}
-	if _, err := keywrap.EnsurePrimary(ctx, persistence, primaryWrapper, original.Key(), binding); err != nil {
+	if _, err := keywrap.EnsurePrimary(ctx, persistence, primaryWrapper, original.Key(), serverStartActor); err != nil {
 		t.Fatal(err)
 	}
 	ageIdentity, err := age.GenerateX25519Identity()
@@ -71,7 +71,7 @@ func TestPostgresBackupRestoreAndExplicitRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := keywrap.EnsureAdditional(ctx, persistence, recoveryWrapper, original.Key(), binding); err != nil {
+	if _, err := keywrap.EnsureAdditional(ctx, persistence, recoveryWrapper, original.Key(), serverStartActor); err != nil {
 		t.Fatal(err)
 	}
 
@@ -220,7 +220,7 @@ func TestPostgresBackupRestoreAndExplicitRecovery(t *testing.T) {
 	if err != nil || newPrimary.KeyID != "recovered-primary" {
 		t.Fatalf("recovered primary = %#v, %v", newPrimary, err)
 	}
-	recoveryEvents, err := restored.(store.KeyRecoveryStore).ListKeyRecoveryEvents(ctx, 10)
+	recoveryEvents, err := ownerEvents(ctx, restored.(store.KeyRecoveryStore))
 	if err != nil || len(recoveryEvents) != 1 || recoveryEvents[0].ActorSPIFFEID != ownerID {
 		t.Fatalf("recovery audit = %#v, %v", recoveryEvents, err)
 	}

@@ -2330,27 +2330,6 @@ func (s *SQLStore) GetPrimaryDEKWrapping(ctx context.Context) (*DEKWrappingRecor
 	return &rows[0], nil
 }
 
-// PromoteDEKWrapping atomically serializes competing replicas on the
-// singleton master-key row, demotes the prior primary, promotes target, and
-// optionally clears the legacy plaintext DEK only after target is known to be
-// a verified non-retired wrapping.
-func (s *SQLStore) PromoteDEKWrapping(ctx context.Context, targetID string, clearPlaintext bool) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("beginning DEK wrapping promotion: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	cleared, err := s.promoteDEKWrappingTx(ctx, tx, targetID, clearPlaintext)
-	if err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("committing DEK wrapping promotion: %w", err)
-	}
-	s.scrubAfterKeyRemoval(ctx, cleared)
-	return nil
-}
-
 // scrubAfterKeyRemoval is best effort: the promotion is committed already.
 func (s *SQLStore) scrubAfterKeyRemoval(ctx context.Context, removed bool) {
 	if !removed {
@@ -2480,19 +2459,6 @@ func (s *SQLStore) authorizeKeyActorTx(ctx context.Context, tx *sql.Tx, event Ke
 		return fmt.Errorf("recovery actor is not an active SPIFFE instance owner")
 	}
 	return nil
-}
-
-// RecordKeyRecoveryEvent writes one audit event on its own.
-func (s *SQLStore) RecordKeyRecoveryEvent(ctx context.Context, event KeyRecoveryEvent) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("beginning key audit: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err := s.insertKeyRecoveryEventTx(ctx, tx, event); err != nil {
-		return err
-	}
-	return tx.Commit()
 }
 
 // ErrDEKWrappingDiffers tells that a second process stored other bytes for the

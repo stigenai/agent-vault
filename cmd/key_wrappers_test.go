@@ -5,8 +5,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"net/url"
+	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"filippo.io/age"
 	"github.com/Infisical/agent-vault/internal/auth"
@@ -20,6 +24,93 @@ import (
 type commandTestWrapper struct {
 	identity keywrap.Identity
 	fail     bool
+}
+
+func TestStartEventsReplicas(t *testing.T) {
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			var open func() (store.Store, error)
+			if backend == "sqlite" {
+				path := filepath.Join(t.TempDir(), "replicas.db")
+				open = func() (store.Store, error) { return store.Open(path) }
+			} else {
+				admin := os.Getenv("AGENT_VAULT_TEST_POSTGRES_URL")
+				if admin == "" {
+					t.Skip("set AGENT_VAULT_TEST_POSTGRES_URL to run PostgreSQL integration tests")
+				}
+				db, err := sql.Open("pgx", admin)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = db.Close() })
+				name := fmt.Sprintf("av_start_events_%d", time.Now().UnixNano())
+				if _, err := db.Exec("CREATE DATABASE " + name); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _, _ = db.Exec("DROP DATABASE " + name) })
+				dsn, err := url.Parse(admin)
+				if err != nil {
+					t.Fatal(err)
+				}
+				dsn.Path = "/" + name
+				open = func() (store.Store, error) {
+					return store.OpenStore(store.StoreConfig{DatabaseURL: dsn.String()})
+				}
+			}
+			replicas := make([]store.Store, 4)
+			for i := range replicas {
+				db, err := open()
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = db.Close() })
+				replicas[i] = db
+			}
+			identity, err := age.GenerateX25519Identity()
+			if err != nil {
+				t.Fatal(err)
+			}
+			recovery, err := agerecovery.New(identity.Recipient().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			wrappers := map[string]keywrap.KeyWrapper{
+				"first":    &commandTestWrapper{identity: keywrap.Identity{Provider: "test-kms", KeyID: "first"}},
+				"recovery": recovery,
+			}
+			for _, primary := range []string{"first", "second", "second"} {
+				if primary == "second" {
+					wrappers["second"] = &commandTestWrapper{identity: keywrap.Identity{Provider: "test-kms", KeyID: "second"}}
+				}
+				start := make(chan struct{})
+				results := make(chan error, len(replicas))
+				for _, db := range replicas {
+					go func() {
+						<-start
+						key, err := unlockOrSetupWithWrapperSet(&cobra.Command{}, db, false, runtimeconfig.Encryption{PrimaryWrapper: primary}, wrappers)
+						if key != nil {
+							key.Wipe()
+						}
+						results <- err
+					}()
+				}
+				close(start)
+				for range replicas {
+					if err := <-results; err != nil {
+						t.Error(err)
+					}
+				}
+				want := 2
+				if primary == "second" {
+					want = 3
+				}
+				events, err := replicas[0].(store.KeyRecoveryStore).ListKeyRecoveryEvents(context.Background(), 20)
+				if err != nil || len(events) != want {
+					t.Fatalf("%s: event count = %d, want %d, error = %v", primary, len(events), want, err)
+				}
+			}
+		})
+	}
 }
 
 func TestStartEventFailureLeavesNoRow(t *testing.T) {
