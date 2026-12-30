@@ -36,7 +36,7 @@ func TestPerformKeyRecoveryPromotesAndAuditsAtomically(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldPrimary := &commandTestWrapper{identity: keywrap.Identity{Provider: "test-kms", KeyID: "failed-key"}}
-	if _, err := keywrap.EnsurePrimary(ctx, db, oldPrimary, original.Key(), serverStartActor); err != nil {
+	if _, err := keywrap.EnsurePrimary(ctx, db, oldPrimary, original.Key(), binding, serverStartActor); err != nil {
 		t.Fatal(err)
 	}
 	ageIdentity, err := age.GenerateX25519Identity()
@@ -47,7 +47,7 @@ func TestPerformKeyRecoveryPromotesAndAuditsAtomically(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := keywrap.EnsureAdditional(ctx, db, recovery, original.Key(), serverStartActor); err != nil {
+	if _, err := keywrap.EnsureAdditional(ctx, db, recovery, original.Key(), binding, serverStartActor); err != nil {
 		t.Fatal(err)
 	}
 	spiffeID := "spiffe://cluster.example/ns/operators/sa/recovery"

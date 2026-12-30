@@ -60,7 +60,7 @@ func TestPostgresBackupRestoreAndExplicitRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	primaryWrapper := &commandTestWrapper{identity: keywrap.Identity{Provider: "test-kms", KeyID: "backup-primary"}}
-	if _, err := keywrap.EnsurePrimary(ctx, persistence, primaryWrapper, original.Key(), serverStartActor); err != nil {
+	if _, err := keywrap.EnsurePrimary(ctx, persistence, primaryWrapper, original.Key(), binding, serverStartActor); err != nil {
 		t.Fatal(err)
 	}
 	ageIdentity, err := age.GenerateX25519Identity()
@@ -71,7 +71,7 @@ func TestPostgresBackupRestoreAndExplicitRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := keywrap.EnsureAdditional(ctx, persistence, recoveryWrapper, original.Key(), serverStartActor); err != nil {
+	if _, err := keywrap.EnsureAdditional(ctx, persistence, recoveryWrapper, original.Key(), binding, serverStartActor); err != nil {
 		t.Fatal(err)
 	}
 

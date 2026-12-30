@@ -30,7 +30,7 @@ func TestEnsurePrimaryAddBeforeRetireAndLegacyMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := fakeWrapper{identity: Identity{Provider: "test-kms", KeyID: "key-one"}}
-	primary, err := EnsurePrimary(ctx, db, first, dek, "server-start")
+	primary, err := EnsurePrimary(ctx, db, first, dek, binding, "server-start")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +43,7 @@ func TestEnsurePrimaryAddBeforeRetireAndLegacyMigration(t *testing.T) {
 	}
 
 	bad := fakeWrapper{identity: Identity{Provider: "test-kms", KeyID: "key-two"}, wrong: true}
-	if _, err := EnsurePrimary(ctx, db, bad, dek, "server-start"); err == nil {
+	if _, err := EnsurePrimary(ctx, db, bad, dek, binding, "server-start"); err == nil {
 		t.Fatal("unverified rotation succeeded")
 	}
 	stillPrimary, err := db.GetPrimaryDEKWrapping(ctx)
@@ -52,7 +52,7 @@ func TestEnsurePrimaryAddBeforeRetireAndLegacyMigration(t *testing.T) {
 	}
 
 	second := fakeWrapper{identity: Identity{Provider: "test-kms", KeyID: "key-two"}}
-	rotated, err := EnsurePrimary(ctx, db, second, dek, "server-start")
+	rotated, err := EnsurePrimary(ctx, db, second, dek, binding, "server-start")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestConcurrentReplicasConvergeOnOnePrimary(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := EnsurePrimary(ctx, db, wrapper, dek, "server-start")
+			_, err := EnsurePrimary(ctx, db, wrapper, dek, binding, "server-start")
 			errs <- err
 		}()
 	}
@@ -129,7 +129,7 @@ func TestRecoveryAuditFailureRollsBackPromotion(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldWrapper := fakeWrapper{identity: Identity{Provider: "test-kms", KeyID: "old"}}
-	oldPrimary, err := EnsurePrimary(ctx, db, oldWrapper, dek, "server-start")
+	oldPrimary, err := EnsurePrimary(ctx, db, oldWrapper, dek, binding, "server-start")
 	if err != nil {
 		t.Fatal(err)
 	}
