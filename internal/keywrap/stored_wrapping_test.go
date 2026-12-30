@@ -3,6 +3,7 @@ package keywrap
 import (
 	"bytes"
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -59,6 +60,29 @@ func TestEnsurePrimaryVerifiesStoredWrapping(t *testing.T) {
 				t.Fatalf("refused start removed the plaintext DEK: %v", err)
 			}
 		})
+	}
+}
+
+type wrappingLookupFailure struct {
+	store.KeyWrappingStore
+	err error
+}
+
+func (wrappingLookupFailure) PutDEKWrapping(context.Context, *store.DEKWrappingRecord, bool, string) error {
+	return store.ErrDEKWrappingDiffers
+}
+
+func (s wrappingLookupFailure) ListDEKWrappings(context.Context, bool) ([]store.DEKWrappingRecord, error) {
+	return nil, s.err
+}
+
+func TestEnsurePrimaryReturnsLookupError(t *testing.T) {
+	want := errors.New("stored wrapping lookup failed")
+	wrapper := fakeWrapper{identity: Identity{Provider: "test-kms", KeyID: "key"}}
+	dek := bytes.Repeat([]byte{4}, 32)
+	primary, err := EnsurePrimary(context.Background(), wrappingLookupFailure{err: want}, wrapper, dek, Binding{InstanceID: "i"}, "server-start")
+	if primary != nil || !errors.Is(err, want) {
+		t.Fatalf("want no primary and the lookup error, got primary present: %t, error: %v", primary != nil, err)
 	}
 }
 
