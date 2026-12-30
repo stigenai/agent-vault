@@ -196,6 +196,7 @@ type KeyWrappingStore interface {
 	GetMasterKeyRecord(context.Context) (*MasterKeyRecord, error)
 	GetOrCreateSetting(context.Context, string, string) (string, error)
 	PromoteDEKWrapping(context.Context, string, bool) error
+	PutDEKWrapping(ctx context.Context, record *DEKWrappingRecord, primary bool, actor string) error
 	TruncateWAL(context.Context) error
 }
 

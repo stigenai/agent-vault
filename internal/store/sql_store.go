@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -2245,28 +2246,40 @@ func (s *SQLStore) UpdateMasterKeyRecordWithoutProvider(ctx context.Context, rec
 }
 
 func (s *SQLStore) InsertDEKWrapping(ctx context.Context, record *DEKWrappingRecord) error {
+	inserted, err := s.insertDEKWrapping(ctx, s.db, record)
+	if err == nil && !inserted {
+		err = errors.New("inserting DEK wrapping: a row for this key version exists")
+	}
+	return err
+}
+
+func (s *SQLStore) insertDEKWrapping(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, record *DEKWrappingRecord) (bool, error) {
 	if record == nil || record.Provider == "" || record.KeyID == "" || len(record.WrappedDEK) == 0 {
-		return fmt.Errorf("invalid DEK wrapping record")
+		return false, fmt.Errorf("invalid DEK wrapping record")
 	}
 	if record.Status != DEKWrappingPrimary && record.Status != DEKWrappingActive && record.Status != DEKWrappingRetired {
-		return fmt.Errorf("invalid DEK wrapping status")
+		return false, fmt.Errorf("invalid DEK wrapping status")
 	}
 	if record.ID == "" {
 		record.ID = newUUID()
 	}
 	if record.VerifiedAt.IsZero() {
-		return fmt.Errorf("DEK wrapping must be verified before persistence")
+		return false, fmt.Errorf("DEK wrapping must be verified before persistence")
 	}
-	_, err := s.db.ExecContext(ctx, s.dialect.Rebind(`INSERT INTO dek_wrappings
+	result, err := db.ExecContext(ctx, s.dialect.Rebind(`INSERT INTO dek_wrappings
 (id, master_key_id, provider, key_id, key_version, wrapped_dek, status, verified_at, retired_at)
-VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?)`),
+VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(master_key_id, provider, key_id, key_version) DO NOTHING`),
 		record.ID, record.Provider, record.KeyID, record.KeyVersion, append([]byte(nil), record.WrappedDEK...),
 		record.Status, s.dialect.FormatTime(record.VerifiedAt), s.dialect.FormatNullableTime(record.RetiredAt),
 	)
 	if err != nil {
-		return fmt.Errorf("inserting DEK wrapping: %w", err)
+		return false, fmt.Errorf("inserting DEK wrapping: %w", err)
 	}
-	return nil
+	n, err := result.RowsAffected()
+	return n > 0, err
 }
 
 func (s *SQLStore) ListDEKWrappings(ctx context.Context, includeRetired bool) ([]DEKWrappingRecord, error) {
@@ -2480,6 +2493,92 @@ func (s *SQLStore) RecordKeyRecoveryEvent(ctx context.Context, event KeyRecovery
 		return err
 	}
 	return tx.Commit()
+}
+
+// ErrDEKWrappingDiffers tells that a second process stored other bytes for the
+// same key version. The caller must verify the stored row before a promotion.
+var ErrDEKWrappingDiffers = errors.New("the stored DEK wrapping differs from the verified one")
+
+// PutDEKWrapping stores a verified wrapping, and makes it primary if primary is
+// true. The row change and its audit event are one transaction. If the row has
+// the requested state already, it writes no event. It returns the stored ID,
+// status, and ciphertext through record.
+func (s *SQLStore) PutDEKWrapping(ctx context.Context, record *DEKWrappingRecord, primary bool, actor string) error {
+	if actor == "" {
+		return errors.New("audit actor is required")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("beginning DEK wrapping write: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	// A write takes the lock first, in SQLite also, so the reads are current.
+	if _, err := tx.ExecContext(ctx, `UPDATE master_key SET id = id WHERE id = 1`); err != nil {
+		return fmt.Errorf("locking master key: %w", err)
+	}
+	var old DEKWrappingRecord
+	err = tx.QueryRowContext(ctx, s.dialect.Rebind(
+		`SELECT id, provider, key_id, key_version FROM dek_wrappings WHERE master_key_id = 1 AND status = ?`),
+		DEKWrappingPrimary).Scan(&old.ID, &old.Provider, &old.KeyID, &old.KeyVersion)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("selecting primary DEK wrapping: %w", err)
+	}
+	if record == nil || (record.Status != DEKWrappingActive && record.Status != DEKWrappingPrimary) {
+		return errors.New("a non-retired DEK wrapping is required")
+	}
+	request := record
+	candidate := *record
+	candidate.Status = DEKWrappingActive
+	record = &candidate
+	inserted, err := s.insertDEKWrapping(ctx, tx, record)
+	if err != nil {
+		return err
+	}
+	var stored []byte
+	if err := tx.QueryRowContext(ctx, s.dialect.Rebind(
+		`SELECT id, status, wrapped_dek FROM dek_wrappings
+		 WHERE master_key_id = 1 AND provider = ? AND key_id = ? AND key_version = ?`),
+		record.Provider, record.KeyID, record.KeyVersion).Scan(&record.ID, &record.Status, &stored); err != nil {
+		return fmt.Errorf("selecting stored DEK wrapping: %w", err)
+	}
+	if record.Status == DEKWrappingRetired {
+		return errors.New("the DEK wrapping is retired")
+	}
+	changed, cleared := inserted, false
+	if primary {
+		if !bytes.Equal(stored, record.WrappedDEK) {
+			return ErrDEKWrappingDiffers
+		}
+		changed = record.ID != old.ID
+		if cleared, err = s.promoteDEKWrappingTx(ctx, tx, record.ID, true); err != nil {
+			return err
+		}
+		record.Status = DEKWrappingPrimary
+	}
+	if changed {
+		subject, current := *record, old
+		if primary {
+			current = *record
+			if old.ID != "" {
+				subject = old
+			}
+		}
+		if err := s.insertKeyRecoveryEventTx(ctx, tx, KeyRecoveryEvent{
+			ActorID: actor, ActorSPIFFEID: actor,
+			RecoveryWrappingID: subject.ID, RecoveryProvider: subject.Provider, RecoveryKeyID: subject.KeyID,
+			NewPrimaryWrappingID: current.ID, NewPrimaryProvider: current.Provider,
+			NewPrimaryKeyID: current.KeyID, NewPrimaryKeyVersion: current.KeyVersion,
+		}); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("committing DEK wrapping write: %w", err)
+	}
+	record.WrappedDEK = stored
+	*request = *record
+	s.scrubAfterKeyRemoval(ctx, cleared)
+	return nil
 }
 
 func (s *SQLStore) insertKeyRecoveryEventTx(ctx context.Context, tx *sql.Tx, event KeyRecoveryEvent) error {
