@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -247,6 +248,8 @@ func keyState(t *testing.T, f *fleetStartFixture) (hasRecord, hasKeyCopy bool, w
 	return true, record.DEKPlaintext != nil || record.DEKCiphertext != nil, len(rows)
 }
 
+var ownerHint = regexp.MustCompile(`No owner account exists\..*create the owner at the prompt\.`)
+
 // An empty database, no master password and no terminal: the key provider
 // wraps the new data key.
 func TestFleetApplyOnStartWithKeyProvider(t *testing.T) {
@@ -266,7 +269,8 @@ func TestFleetApplyOnStartWithKeyProvider(t *testing.T) {
 		if got := s.fetch(t, f); got != fleetStartValue {
 			t.Fatalf("FetchSecret = %q", got)
 		}
-		if strings.Contains(s.output.String(), "password") {
+		// The "no owner" hint names the password options. It is not a question.
+		if strings.Contains(ownerHint.ReplaceAllString(s.output.String(), ""), "password") {
 			t.Fatalf("server asked for a password\n%s", s.output)
 		}
 		s.stop()
@@ -487,14 +491,34 @@ func TestFleetApplyOnStart(t *testing.T) {
 	// With the fleet load, no person claims the instance over HTTP. The loaded
 	// values stay, so this is also true after the setting is off.
 	refuseFirstRegistration(t, second)
+	namesAWayForTheFirstOwner(t, second)
 	second.stop()
 	f.settingOff = true
 	third := f.start(t, "")
 	third.waitReady(t)
 	refuseFirstRegistration(t, third)
+	namesAWayForTheFirstOwner(t, third)
 	third.stop()
 	if users, _, _ := fleetStartCounts(t, f); users != 0 {
 		t.Fatalf("users = %d", users)
+	}
+}
+
+// The start print and the login error must not name the refused registration.
+func namesAWayForTheFirstOwner(t *testing.T, s *fleetStartServer) {
+	t.Helper()
+	const way = "create the owner at the prompt"
+	if out := s.output.String(); strings.Contains(out, "auth register") || !strings.Contains(out, way) {
+		t.Fatalf("start print:\n%s", out)
+	}
+	response, err := http.Post("http://"+s.httpAddr+"/v1/auth/login", "application/json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	body, _ := io.ReadAll(response.Body)
+	if response.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(body), way) {
+		t.Fatalf("login: %d %s", response.StatusCode, body)
 	}
 }
 
@@ -509,6 +533,35 @@ func refuseFirstRegistration(t *testing.T, s *fleetStartServer) {
 	body, _ := io.ReadAll(response.Body)
 	if response.StatusCode != http.StatusForbidden || !strings.Contains(string(body), "apply_on_start") {
 		t.Fatalf("first registration: %d %s", response.StatusCode, body)
+	}
+}
+
+// With no fleet load, the start print depends on the presence of an owner.
+func TestStartPrintOwnerHint(t *testing.T) {
+	f := newFleetStartFixture(t)
+	f.settingOff = true
+
+	open := f.start(t, "")
+	open.waitReady(t)
+	response, err := http.Post("http://"+open.httpAddr+"/v1/auth/register", "application/json",
+		strings.NewReader(`{"email":"first@example.com","password":"long-enough-password"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	open.stop() // the output is complete after the process ends
+	if !strings.Contains(open.output.String(), "or visit http://"+open.httpAddr) {
+		t.Fatalf("no register hint\n%s", open.output)
+	}
+	if _, owners, _ := fleetStartCounts(t, f); owners != 1 {
+		t.Fatalf("owners = %d, register status %d", owners, response.StatusCode)
+	}
+
+	owned := f.start(t, "")
+	owned.waitReady(t)
+	owned.stop()
+	if strings.Contains(owned.output.String(), "owner account") {
+		t.Fatalf("owner hint on a server with an owner\n%s", owned.output)
 	}
 }
 
