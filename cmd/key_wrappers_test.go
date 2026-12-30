@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -19,6 +20,64 @@ import (
 type commandTestWrapper struct {
 	identity keywrap.Identity
 	fail     bool
+}
+
+func TestStartEventFailureLeavesNoRow(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.db")
+	db, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`CREATE TRIGGER reject_start_event BEFORE INSERT ON key_recovery_events
+		BEGIN SELECT RAISE(ABORT, 'audit event refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+	original, verification, err := auth.SetupPasswordless()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer original.Wipe()
+	ctx := context.Background()
+	if err := db.SetMasterKeyRecord(ctx, verificationToStoreRecord(verification)); err != nil {
+		t.Fatal(err)
+	}
+	wrappers := map[string]keywrap.KeyWrapper{
+		"primary": &commandTestWrapper{identity: keywrap.Identity{Provider: "test-kms", KeyID: "key"}},
+	}
+	start := func() error {
+		key, err := unlockOrSetupWithWrapperSet(&cobra.Command{}, db, false, runtimeconfig.Encryption{PrimaryWrapper: "primary"}, wrappers)
+		if key != nil {
+			key.Wipe()
+		}
+		return err
+	}
+	if err := start(); err == nil {
+		t.Fatal("start passed after the audit write failed")
+	}
+	rows, err := db.ListDEKWrappings(ctx, true)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("wrapping count = %d, error = %v", len(rows), err)
+	}
+	record, err := db.GetMasterKeyRecord(ctx)
+	if err != nil || record == nil || !bytes.Equal(record.DEKPlaintext, original.Key()) {
+		t.Fatal("start did not preserve the plaintext key")
+	}
+	if _, err := raw.Exec("DROP TRIGGER reject_start_event"); err != nil {
+		t.Fatal(err)
+	}
+	if err := start(); err != nil {
+		t.Fatal(err)
+	}
+	events, err := db.ListKeyRecoveryEvents(ctx, 10)
+	if err != nil || len(events) != 1 || events[0].ActorID != serverStartActor {
+		t.Fatalf("start event count = %d, error = %v", len(events), err)
+	}
 }
 
 func (w *commandTestWrapper) Identity() keywrap.Identity { return w.identity }
