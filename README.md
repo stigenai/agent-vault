@@ -200,6 +200,10 @@ Migrate existing data with `agent-vault migrate-db --to postgres://...` before s
 
 With `fleet.apply_on_start` in the server TOML, the server applies a fleet file before it opens its listeners, with no login. See [Runtime configuration](https://docs.agent-vault.dev/self-hosting/runtime-configuration#fleet-load-at-server-start).
 
+## Encryption key recovery
+
+The offline `owner key-recovery` commands accept only an SVID of an active instance owner in a trust domain that `auth.trust_domains` lists. See the [key recovery guide](https://docs.agent-vault.dev/self-hosting/key-recovery) for the procedure and for what the audit actor proves.
+
 ## Substrate egress credential provider
 
 Agent Vault can act as a [Substrate](https://github.com/agent-substrate/substrate) egress credential provider: with a `[substrate_provider]` table in the server TOML it serves `CredentialProvider.FetchSecret` over mTLS (admitting only the egress gateway's identity) for URIs `ate-secret://agent-vault/<vault>/<credential-key>`. The gateway injects the credential into the actor's HTTPS request, so the actor never holds it. Authorization is per actor: the gateway-attested `actor_spiffe_id` must be an active agent's SPIFFE ID with a grant on the vault, or fall under an agent registered as `spiffe://<domain>/actor/<atespace>/*` that holds the grant (Substrate makes one actor per task). See [Runtime configuration](https://docs.agent-vault.dev/self-hosting/runtime-configuration#substrate-egress-credential-provider).

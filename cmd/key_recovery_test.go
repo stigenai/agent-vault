@@ -3,10 +3,19 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"math/big"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"filippo.io/age"
 	"github.com/Infisical/agent-vault/internal/auth"
@@ -14,6 +23,9 @@ import (
 	"github.com/Infisical/agent-vault/internal/keywrap/agerecovery"
 	"github.com/Infisical/agent-vault/internal/store"
 	"github.com/spf13/cobra"
+	"github.com/spiffe/go-spiffe/v2/proto/spiffe/workload"
+	"github.com/spiffe/go-spiffe/v2/spiffeid"
+	"google.golang.org/grpc"
 )
 
 func TestPerformKeyRecoveryPromotesAndAuditsAtomically(t *testing.T) {
@@ -135,4 +147,158 @@ func TestReadRecoveryIdentityRequiresPrivateFileOrStdin(t *testing.T) {
 	if err != nil || string(identity) != "AGE-SECRET-KEY-stdin" {
 		t.Fatalf("stdin identity = %q, %v", identity, err)
 	}
+}
+
+func TestOpenRecoveryRuntimeTrustDomain(t *testing.T) {
+	// The environment must not override the config file. Setenv restores each value.
+	for _, name := range []string{
+		"DATABASE_URL", "AGENT_VAULT_SQLITE_PATH",
+		"AGENT_VAULT_AUTH_MODE", "AGENT_VAULT_AUTH_WORKLOAD_API", "AGENT_VAULT_AUTH_TRUST_DOMAINS",
+	} {
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const (
+		owner   = "spiffe://sub.cluster.example/ns/operators/sa/recovery"
+		revoked = "spiffe://sub.cluster.example/ns/operators/sa/revoked"
+		member  = "spiffe://sub.cluster.example/ns/operators/sa/member"
+		unknown = "spiffe://sub.cluster.example/ns/operators/sa/unknown"
+
+		domainError = "key recovery requires a SPIFFE ID in a trust domain listed in auth.trust_domains"
+		ownerError  = "key recovery requires the current SPIFFE ID to be an active instance owner"
+	)
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "recovery.db")
+	db, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.BootstrapSPIFFEOwners(ctx, []string{owner, revoked, member}); err != nil {
+		t.Fatal(err)
+	}
+	ownerAgent, err := db.GetAgentBySPIFFEID(ctx, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revokedAgent, err := db.GetAgentBySPIFFEID(ctx, revoked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RevokeAgent(ctx, revokedAgent.ID); err != nil {
+		t.Fatal(err)
+	}
+	memberAgent, err := db.GetAgentBySPIFFEID(ctx, member)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpdateAgentRole(ctx, memberAgent.ID, "member"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Each denial uses a list that differs from the success list only as stated.
+	const parentOnly = `"spiffe://cluster.example"`
+	const both = `"spiffe://other.example", "spiffe://sub.cluster.example"`
+	for _, tc := range []struct {
+		name, id, domains, wantErr string
+	}{
+		{"subdomain of an allowed domain", owner, parentOnly, domainError},
+		{"domain second in the list", owner, both, ""},
+		{"unknown path", unknown, both, ownerError},
+		{"revoked owner", revoked, both, ownerError},
+		{"active member", member, both, ownerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			socket := serveFakeWorkloadAPI(t, tc.id)
+			configPath := filepath.Join(t.TempDir(), "server.toml")
+			body := "schema_version = 1\n[server]\nexternal_address = \"https://vault.cluster.example\"\n" +
+				"[database]\nsqlite_path = \"" + dbPath + "\"\n" +
+				"[auth]\nmode = \"hybrid\"\nworkload_api = \"unix://" + socket + "\"\n" +
+				"trust_domains = [" + tc.domains + "]\n"
+			if err := os.WriteFile(configPath, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			runtime, err := openRecoveryRuntime(ctx, configPath)
+			defer runtime.close()
+			if tc.wantErr != "" {
+				if err == nil || err.Error() != tc.wantErr || runtime != nil {
+					t.Fatalf("runtime = %v, error = %v; want nil, %q", runtime != nil, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if runtime.spiffeID != tc.id || runtime.actor.ID != ownerAgent.ID || runtime.actor.SPIFFEID != tc.id || runtime.actor.Role != "owner" {
+				t.Fatalf("spiffeID = %q, actor = %#v", runtime.spiffeID, runtime.actor)
+			}
+		})
+	}
+}
+
+type fakeWorkloadAPI struct {
+	workload.UnimplementedSpiffeWorkloadAPIServer
+	svid *workload.X509SVID
+}
+
+func (f fakeWorkloadAPI) FetchX509SVID(_ *workload.X509SVIDRequest, stream workload.SpiffeWorkloadAPI_FetchX509SVIDServer) error {
+	if err := stream.Send(&workload.X509SVIDResponse{Svids: []*workload.X509SVID{f.svid}}); err != nil {
+		return err
+	}
+	<-stream.Context().Done()
+	return nil
+}
+
+// serveFakeWorkloadAPI serves a self-signed SVID for rawID and returns the socket path.
+func serveFakeWorkloadAPI(t *testing.T, rawID string) string {
+	t.Helper()
+	id := spiffeid.RequireFromString(rawID)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	ca := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test CA"},
+		NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+		URIs: []*url.URL{id.TrustDomain().ID().URL()},
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, ca, ca, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		SerialNumber: big.NewInt(2), NotBefore: ca.NotBefore, NotAfter: ca.NotAfter,
+		URIs: []*url.URL{id.URL()}, KeyUsage: x509.KeyUsageDigitalSignature,
+	}, ca, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A short directory: a Unix socket path has a length limit.
+	dir, err := os.MkdirTemp("", "wl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	socket := filepath.Join(dir, "s")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := grpc.NewServer()
+	workload.RegisterSpiffeWorkloadAPIServer(server, fakeWorkloadAPI{svid: &workload.X509SVID{
+		SpiffeId: rawID, X509Svid: leafDER, X509SvidKey: keyDER, Bundle: caDER,
+	}})
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(server.Stop)
+	return socket
 }
