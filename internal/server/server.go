@@ -73,7 +73,7 @@ type Server struct {
 	store             Store
 	encKey            []byte // 32-byte encryption key, held in memory while running
 	notifier          *notify.Notifier
-	initialized       bool                // true when at least one owner account exists
+	initialized       atomic.Bool         // true when at least one owner account exists
 	lastInitCheck     atomic.Int64        // unix-millis of last DB check for initialization (throttle)
 	baseURL           string              // externally-reachable base URL (e.g. "https://sb.example.com")
 	skillCLI          []byte              // embedded CLI skill content (served at GET /v1/skills/cli)
@@ -931,7 +931,6 @@ func NewWithRuntime(addr string, store Store, encKey []byte, notifier *notify.No
 		store:             store,
 		encKey:            encKey,
 		notifier:          notifier,
-		initialized:       initialized,
 		baseURL:           strings.TrimRight(baseURL, "/"),
 		logger:            logger,
 		rateLimit:         rl,
@@ -945,6 +944,7 @@ func NewWithRuntime(addr string, store Store, encKey []byte, notifier *notify.No
 
 		closeFirstRegistration: opts.CloseFirstRegistration,
 	}
+	s.initialized.Store(initialized)
 	if opts.MetricsEnabled {
 		s.metrics = observability.New()
 	}
@@ -1170,32 +1170,35 @@ func (s *Server) noOwnerMessage() string {
 	return "No owner account exists. Run 'agent-vault auth register' to create the first account."
 }
 
+// ownerExists tells if at least one owner account exists. In multi-instance
+// (Postgres HA) deployments another instance may have handled registration, so
+// we re-check the DB when the in-memory flag is false, throttled to once every
+// 2 seconds to avoid per-request queries.
+func (s *Server) ownerExists(ctx context.Context) bool {
+	if s.initialized.Load() {
+		return true
+	}
+	now, last := time.Now().UnixMilli(), s.lastInitCheck.Load()
+	if now-last < 2000 || !s.lastInitCheck.CompareAndSwap(last, now) {
+		return false
+	}
+	if count, err := s.store.CountAllOwners(ctx); err == nil && count > 0 {
+		s.initialized.Store(true)
+		return true
+	}
+	s.refreshSupplied(ctx)
+	return false
+}
+
 // requireInitialized returns 503 when no owner account exists yet.
-// In multi-instance (Postgres HA) deployments another instance may have
-// handled registration, so we re-check the DB when the in-memory flag is
-// false, throttled to once every 2 seconds to avoid per-request queries.
 func (s *Server) requireInitialized(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.initialized {
-			now := time.Now().UnixMilli()
-			if now-s.lastInitCheck.Load() < 2000 {
-				jsonStatus(w, http.StatusServiceUnavailable, map[string]string{
-					"error":   "not_initialized",
-					"message": s.noOwnerMessage(),
-				})
-				return
-			}
-			s.lastInitCheck.Store(now)
-			if count, err := s.store.CountAllOwners(r.Context()); err == nil && count > 0 {
-				s.initialized = true
-			} else {
-				s.refreshSupplied(r.Context())
-				jsonStatus(w, http.StatusServiceUnavailable, map[string]string{
-					"error":   "not_initialized",
-					"message": s.noOwnerMessage(),
-				})
-				return
-			}
+		if !s.ownerExists(r.Context()) {
+			jsonStatus(w, http.StatusServiceUnavailable, map[string]string{
+				"error":   "not_initialized",
+				"message": s.noOwnerMessage(),
+			})
+			return
 		}
 		next(w, r)
 	}
@@ -1205,7 +1208,7 @@ func (s *Server) requireInitialized(next http.HandlerFunc) http.HandlerFunc {
 // It listens for SIGINT/SIGTERM to shut down gracefully.
 func (s *Server) Start() error {
 	// Non-fatal: registry already holds env-based config from New().
-	if s.initialized {
+	if s.initialized.Load() {
 		if _, err := s.applyRateLimitSettingToRegistry(context.Background()); err != nil {
 			s.logger.Warn("ratelimit setting load failed", "err", err.Error())
 		}
@@ -1292,7 +1295,7 @@ func (s *Server) Start() error {
 		go s.infisicalDynamic.SweepOrphans(pruneCtx)
 	}
 
-	if !s.initialized {
+	if !s.initialized.Load() {
 		s.refreshSupplied(context.Background())
 	}
 
@@ -1300,7 +1303,7 @@ func (s *Server) Start() error {
 	go func() {
 		fmt.Printf("Agent Vault server listening on %s\n", s.baseURL)
 		switch {
-		case s.initialized:
+		case s.initialized.Load():
 		case s.firstRegistrationIsClosed():
 			fmt.Println(s.noOwnerMessage())
 		default:
