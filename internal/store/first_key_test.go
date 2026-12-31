@@ -12,7 +12,7 @@ import (
 
 func firstKey() (*MasterKeyRecord, *DEKWrappingRecord) {
 	return &MasterKeyRecord{Sentinel: []byte("sentinel"), SentinelNonce: []byte("nonce")},
-		&DEKWrappingRecord{Provider: "test-kms", KeyID: "key", WrappedDEK: []byte("wrapped"), VerifiedAt: time.Now()}
+		&DEKWrappingRecord{Provider: "test-kms", KeyID: "key", KeyVersion: "v1", WrappedDEK: []byte("wrapped"), VerifiedAt: time.Now()}
 }
 
 func TestPutDEKWrapping(t *testing.T) {

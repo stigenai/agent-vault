@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -129,18 +130,21 @@ func TestPutDEKWrappingState(t *testing.T) {
 	}
 	a.Status = DEKWrappingPrimary
 	event := put(a, false)
-	if a.Status != DEKWrappingActive || event.RecoveryWrappingID != a.ID || event.NewPrimaryWrappingID != "" {
-		t.Fatalf("added wrapping: status = %s, event = %+v", a.Status, event)
+	requireStartEvent(t, event, a, &DEKWrappingRecord{})
+	if a.Status != DEKWrappingActive {
+		t.Fatalf("added wrapping: status = %s", a.Status)
 	}
 	event = put(a, true)
-	if a.Status != DEKWrappingPrimary || event.RecoveryWrappingID != a.ID || event.NewPrimaryWrappingID != a.ID || vacuums != 1 {
-		t.Fatalf("first primary: status = %s, vacuums = %d, event = %+v", a.Status, vacuums, event)
+	requireStartEvent(t, event, a, a)
+	if a.Status != DEKWrappingPrimary || vacuums != 1 {
+		t.Fatalf("first primary: status = %s, vacuums = %d", a.Status, vacuums)
 	}
 	_, b := firstKey()
 	b.KeyID, b.Status = "next", DEKWrappingActive
 	event = put(b, true)
-	if event.RecoveryWrappingID != a.ID || event.NewPrimaryWrappingID != b.ID || vacuums != 1 {
-		t.Fatalf("new primary: vacuums = %d, event = %+v", vacuums, event)
+	requireStartEvent(t, event, a, b)
+	if vacuums != 1 {
+		t.Fatalf("new primary: vacuums = %d", vacuums)
 	}
 	_, again := firstKey()
 	again.Status = DEKWrappingActive
@@ -155,42 +159,101 @@ func TestPutDEKWrappingState(t *testing.T) {
 	}
 }
 
-func TestCreateProviderKeyEventFailureLeavesNoKey(t *testing.T) {
+func requireStartEvent(t *testing.T, got KeyRecoveryEvent, subject, primary *DEKWrappingRecord) {
+	t.Helper()
+	want := KeyRecoveryEvent{
+		ID: got.ID, CreatedAt: got.CreatedAt, ActorID: "server-start", ActorSPIFFEID: "server-start",
+		RecoveryWrappingID: subject.ID, RecoveryProvider: subject.Provider, RecoveryKeyID: subject.KeyID,
+		NewPrimaryWrappingID: primary.ID, NewPrimaryProvider: primary.Provider,
+		NewPrimaryKeyID: primary.KeyID, NewPrimaryKeyVersion: primary.KeyVersion,
+	}
+	if got.ID == "" || got != want {
+		t.Fatalf("event = %+v, want %+v", got, want)
+	}
+}
+
+type noRowCount struct{}
+
+func (noRowCount) ExecContext(context.Context, string, ...any) (sql.Result, error) {
+	return driver.ResultNoRows, nil
+}
+
+func TestInsertDEKWrappingRefusesInvalidRecord(t *testing.T) {
 	ctx := context.Background()
-	db, err := Open(filepath.Join(t.TempDir(), "first.db"))
+	db, err := Open(filepath.Join(t.TempDir(), "invalid.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.db.Exec(`CREATE TRIGGER reject_audit BEFORE INSERT ON key_recovery_events
-		BEGIN SELECT RAISE(ABORT, 'audit event refused'); END`); err != nil {
-		t.Fatal(err)
+	const invalid = "invalid DEK wrapping record"
+	for _, tc := range []struct {
+		name, want string
+		change     func(*DEKWrappingRecord)
+	}{
+		{"provider", invalid, func(r *DEKWrappingRecord) { r.Provider = "" }},
+		{"key ID", invalid, func(r *DEKWrappingRecord) { r.KeyID = "" }},
+		{"wrapped DEK", invalid, func(r *DEKWrappingRecord) { r.WrappedDEK = nil }},
+		{"status", "invalid DEK wrapping status", func(r *DEKWrappingRecord) { r.Status = "other" }},
+	} {
+		_, row := firstKey()
+		row.Status = DEKWrappingActive
+		tc.change(row)
+		if err := db.InsertDEKWrapping(ctx, row); err == nil || err.Error() != tc.want {
+			t.Errorf("%s: error = %v, want %q", tc.name, err, tc.want)
+		}
 	}
-	master, row := firstKey()
-	if err := db.CreateProviderKey(ctx, master, row, "server-start"); err == nil {
-		t.Fatal("write passed after the audit write failed")
+	if err := db.InsertDEKWrapping(ctx, nil); err == nil || err.Error() != invalid {
+		t.Errorf("nil record: error = %v", err)
 	}
-	record, err := db.GetMasterKeyRecord(ctx)
-	if err != nil || record != nil {
-		t.Fatalf("key record exists = %t, error = %v", record != nil, err)
+	_, row := firstKey()
+	row.Status = DEKWrappingActive
+	if _, err := db.insertDEKWrapping(ctx, noRowCount{}, row); err == nil {
+		t.Error("insert passed with no row count")
 	}
-	rows, err := db.ListDEKWrappings(ctx, true)
-	if err != nil || len(rows) != 0 {
-		t.Fatalf("wrapping count = %d, error = %v", len(rows), err)
-	}
-	if _, err := db.db.Exec("DROP TRIGGER reject_audit"); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.CreateProviderKey(ctx, master, row, "server-start"); err != nil {
-		t.Fatal(err)
-	}
-	primary, err := db.GetPrimaryDEKWrapping(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	events, err := db.ListKeyRecoveryEvents(ctx, 10)
-	if err != nil || len(events) != 1 || events[0].ActorID != "server-start" ||
-		events[0].RecoveryWrappingID != primary.ID || events[0].NewPrimaryWrappingID != primary.ID {
-		t.Fatalf("events = %+v, error = %v", events, err)
+}
+
+func TestCreateProviderKeyFailureLeavesNoKey(t *testing.T) {
+	for table, want := range map[string]string{
+		"dek_wrappings": "insert DEK wrapping:", "key_recovery_events": "recording key recovery audit:",
+	} {
+		t.Run(table, func(t *testing.T) {
+			ctx := context.Background()
+			db, err := Open(filepath.Join(t.TempDir(), "first.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if _, err := db.db.Exec("CREATE TRIGGER fault BEFORE INSERT ON " + table +
+				" BEGIN SELECT RAISE(ABORT, 'test fault'); END"); err != nil {
+				t.Fatal(err)
+			}
+			master, row := firstKey()
+			if err := db.CreateProviderKey(ctx, master, row, "server-start"); err == nil || !strings.HasPrefix(err.Error(), want) {
+				t.Fatalf("write error = %v, want prefix %q", err, want)
+			}
+			record, err := db.GetMasterKeyRecord(ctx)
+			if err != nil || record != nil {
+				t.Fatalf("key record exists = %t, error = %v", record != nil, err)
+			}
+			rows, err := db.ListDEKWrappings(ctx, true)
+			if err != nil || len(rows) != 0 {
+				t.Fatalf("wrapping count = %d, error = %v", len(rows), err)
+			}
+			if _, err := db.db.Exec("DROP TRIGGER fault"); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.CreateProviderKey(ctx, master, row, "server-start"); err != nil {
+				t.Fatal(err)
+			}
+			primary, err := db.GetPrimaryDEKWrapping(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			events, err := db.ListKeyRecoveryEvents(ctx, 10)
+			if err != nil || len(events) != 1 {
+				t.Fatalf("event count = %d, error = %v", len(events), err)
+			}
+			requireStartEvent(t, events[0], primary, primary)
+		})
 	}
 }

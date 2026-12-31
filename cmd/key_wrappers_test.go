@@ -257,6 +257,9 @@ func TestConfiguredWrapperMigrationAndFailClosedStartup(t *testing.T) {
 	if err != nil || len(rows) != 3 || rows[0].KeyID != "key-two" || rows[0].Status != store.DEKWrappingPrimary {
 		t.Fatalf("rotated wrappings = %#v, %v", rows, err)
 	}
+	if events, err := ownerEvents(context.Background(), db); err != nil || len(events) != 0 {
+		t.Fatalf("a start wrote an event with another actor: %+v, %v", events, err)
+	}
 
 	// Even if legacy plaintext reappears during a rolling-version accident,
 	// an established provider primary never downgrades to it on outage.
