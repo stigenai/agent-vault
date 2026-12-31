@@ -213,23 +213,23 @@ func TestInsertDEKWrappingRefusesInvalidRecord(t *testing.T) {
 }
 
 func TestCreateProviderKeyFailureLeavesNoKey(t *testing.T) {
-	for table, want := range map[string]string{
-		"dek_wrappings": "insert DEK wrapping:", "key_recovery_events": "recording key recovery audit:",
+	for _, tc := range []struct{ name, setup, want string }{
+		{"wrapper insert", "CREATE TRIGGER fault BEFORE INSERT ON dek_wrappings BEGIN SELECT RAISE(ABORT, 'test fault'); END", "insert DEK wrapping:"},
+		{"audit insert", "CREATE TRIGGER fault BEFORE INSERT ON key_recovery_events BEGIN SELECT RAISE(ABORT, 'test fault'); END", "recording key recovery audit:"},
 	} {
-		t.Run(table, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			db, err := Open(filepath.Join(t.TempDir(), "first.db"))
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer db.Close()
-			if _, err := db.db.Exec("CREATE TRIGGER fault BEFORE INSERT ON " + table +
-				" BEGIN SELECT RAISE(ABORT, 'test fault'); END"); err != nil {
+			if _, err := db.db.Exec(tc.setup); err != nil {
 				t.Fatal(err)
 			}
 			master, row := firstKey()
-			if err := db.CreateProviderKey(ctx, master, row, "server-start"); err == nil || !strings.HasPrefix(err.Error(), want) {
-				t.Fatalf("write error = %v, want prefix %q", err, want)
+			if err := db.CreateProviderKey(ctx, master, row, "server-start"); err == nil || !strings.HasPrefix(err.Error(), tc.want) {
+				t.Fatalf("write error = %v, want prefix %q", err, tc.want)
 			}
 			record, err := db.GetMasterKeyRecord(ctx)
 			if err != nil || record != nil {
