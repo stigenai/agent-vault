@@ -169,6 +169,7 @@ func TestStatusTellsThatFirstRegistrationIsClosed(t *testing.T) {
 		"legacy, setting on": {mode: "legacy", setting: true, want: closed},
 		"hybrid, setting on": {mode: "hybrid", setting: true, want: closed},
 		"not closed":         {mode: "legacy"},
+		"spiffe, no setting": {mode: "spiffe", want: "No active SPIFFE owner exists; one-time bootstrap cannot be replayed."},
 		"owner exists":       {mode: "legacy", setting: true, initialized: true},
 	}
 	for name, tc := range cases {
