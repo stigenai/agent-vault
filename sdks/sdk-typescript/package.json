@@ -44,6 +44,9 @@
     "typescript": "^5.8.0",
     "vitest": "^4.1.12"
   },
+  "overrides": {
+    "esbuild": "^0.28.1"
+  },
   "keywords": [
     "agent-vault",
     "infisical",
