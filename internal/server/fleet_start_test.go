@@ -8,8 +8,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Infisical/agent-vault/internal/fleetconfig"
 	"github.com/Infisical/agent-vault/internal/fleetplan"
@@ -218,12 +222,13 @@ func TestStatusRefreshesOwner(t *testing.T) {
 
 type ownerCountStore struct {
 	Store
-	count, calls int
-	err          error
+	count int
+	calls atomic.Int32
+	err   error
 }
 
 func (o *ownerCountStore) CountAllOwners(context.Context) (int, error) {
-	o.calls++
+	o.calls.Add(1)
 	return o.count, o.err
 }
 
@@ -238,35 +243,70 @@ func TestStatusOwnerThrottle(t *testing.T) {
 			}
 			limit, _ := ratelimit.LoadFromEnv()
 			srv := NewWithRuntime("127.0.0.1:0", counting, make([]byte, 32), notify.New(nil), false, "http://127.0.0.1:14321",
-				slog.New(slog.DiscardHandler), RuntimeOptions{AuthMode: "legacy", RateLimit: limit})
+				slog.New(slog.DiscardHandler), RuntimeOptions{AuthMode: "legacy", RateLimit: limit, CloseFirstRegistration: true})
 			get := func(path string) *httptest.ResponseRecorder {
 				response := httptest.NewRecorder()
 				srv.httpServer.Handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
 				return response
 			}
-			check := func(initialized bool, protected, calls int) {
+			check := func(initialized bool, protected int, calls int32) {
 				t.Helper()
-				if status := readStatus(t, srv); status.Initialized != initialized || status.NeedsFirstUser == initialized {
-					t.Fatalf("status = %+v, want initialized %v", status, initialized)
+				var body map[string]any
+				if err := json.Unmarshal(get("/v1/status").Body.Bytes(), &body); err != nil {
+					t.Fatal(err)
+				}
+				// The closed notice stays until the replica finds an owner.
+				_, closed := body["first_registration_closed"]
+				if body["initialized"] != initialized || body["needs_first_user"] != !initialized || closed == initialized {
+					t.Fatalf("status = %v, want initialized %v", body, initialized)
 				}
 				response := get("/v1/auth/me")
 				if response.Code != protected || (protected == http.StatusServiceUnavailable) != strings.Contains(response.Body.String(), "not_initialized") {
 					t.Fatalf("protected = %d: %s", response.Code, response.Body)
 				}
-				if counting.calls != calls {
-					t.Fatalf("CountAllOwners calls = %d, want %d", counting.calls, calls)
+				if got := counting.calls.Load(); got != calls {
+					t.Fatalf("CountAllOwners calls = %d, want %d", got, calls)
 				}
 			}
 			check(false, http.StatusServiceUnavailable, 1)
 			counting.count, counting.err = 1, nil
 			check(false, http.StatusServiceUnavailable, 1)
-			srv.lastInitCheck.Store(0)
+			// Inside the 2000 ms interval. The margin is for a slow runner.
+			srv.lastInitCheck.Store(time.Now().UnixMilli() - 1500)
+			check(false, http.StatusServiceUnavailable, 1)
+			srv.lastInitCheck.Store(time.Now().UnixMilli() - 2000)
 			// The owner now exists, so authentication refuses the request.
 			check(true, http.StatusUnauthorized, 2)
 			srv.lastInitCheck.Store(0)
 			check(true, http.StatusUnauthorized, 2)
 		})
 	}
+
+	// Only one of the requests that arrive together can claim the interval.
+	// A lost claim is a race, so one round is not enough to find it.
+	t.Run("concurrent requests", func(t *testing.T) {
+		counting := &ownerCountStore{Store: newMockStore()}
+		srv := NewWithRuntime("127.0.0.1:0", counting, make([]byte, 32), notify.New(nil), false, "http://127.0.0.1:14321",
+			slog.New(slog.DiscardHandler), RuntimeOptions{AuthMode: "legacy"})
+		for round := int32(1); round <= 5000; round++ {
+			srv.lastInitCheck.Store(0)
+			var ready atomic.Int32
+			var done sync.WaitGroup
+			for range 4 {
+				done.Go(func() {
+					// Spin, so that the requests start at the same time.
+					for ready.Add(1); ready.Load() < 4; {
+						runtime.Gosched()
+					}
+					srv.ownerExists(context.Background())
+				})
+			}
+			done.Wait()
+			if got := counting.calls.Load(); got != round {
+				t.Fatalf("CountAllOwners calls = %d after %d intervals", got, round)
+			}
+		}
+	})
 
 	t.Run("local registration", func(t *testing.T) {
 		// The count stays at zero, so only the registration can set the flag.
@@ -288,8 +328,8 @@ func TestStatusOwnerThrottle(t *testing.T) {
 		counting := &ownerCountStore{Store: newMockStore()}
 		srv := NewWithRuntime("127.0.0.1:0", counting, make([]byte, 32), notify.New(nil), true, "http://127.0.0.1:14321",
 			slog.New(slog.DiscardHandler), RuntimeOptions{AuthMode: "legacy"})
-		if status := readStatus(t, srv); !status.Initialized || counting.calls != 0 {
-			t.Fatalf("status = %+v, calls = %d", status, counting.calls)
+		if status := readStatus(t, srv); !status.Initialized || counting.calls.Load() != 0 {
+			t.Fatalf("status = %+v, calls = %d", status, counting.calls.Load())
 		}
 	})
 }
