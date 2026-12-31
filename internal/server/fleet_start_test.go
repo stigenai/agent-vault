@@ -273,8 +273,9 @@ func TestStatusOwnerThrottle(t *testing.T) {
 					t.Fatalf("CountAllOwners calls = %d, want %d", got, calls)
 				}
 			}
-			// A fixed clock makes the age of the last check exact.
-			now := time.Now()
+			// A fixed clock makes the age of the last check exact. It is far from
+			// the real time, so a check that ignores it fails.
+			now := time.Unix(1_000_000, 0)
 			srv.now = func() time.Time { return now }
 			check(false, http.StatusServiceUnavailable, 1)
 			counting.count, counting.err = 1, nil
