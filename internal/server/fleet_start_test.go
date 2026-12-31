@@ -252,7 +252,11 @@ func TestStatusOwnerThrottle(t *testing.T) {
 			check := func(initialized bool, protected int, calls int32) {
 				t.Helper()
 				var body map[string]any
-				if err := json.Unmarshal(get("/v1/status").Body.Bytes(), &body); err != nil {
+				status := get("/v1/status")
+				if status.Code != http.StatusOK {
+					t.Fatalf("status = %d: %s", status.Code, status.Body)
+				}
+				if err := json.Unmarshal(status.Body.Bytes(), &body); err != nil {
 					t.Fatal(err)
 				}
 				// The closed notice stays until the replica finds an owner.
