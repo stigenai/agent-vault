@@ -12,6 +12,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"database/sql"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
@@ -533,6 +534,22 @@ func refuseFirstRegistration(t *testing.T, s *fleetStartServer) {
 	body, _ := io.ReadAll(response.Body)
 	if response.StatusCode != http.StatusForbidden || !strings.Contains(string(body), "apply_on_start") {
 		t.Fatalf("first registration: %d %s", response.StatusCode, body)
+	}
+	// The web page reads the same refusal before it shows a form.
+	page, err := http.Get("http://" + s.httpAddr + "/v1/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = page.Body.Close() }()
+	var status struct {
+		NeedsFirstUser bool   `json:"needs_first_user"`
+		Closed         string `json:"first_registration_closed"`
+	}
+	if err := json.NewDecoder(page.Body).Decode(&status); err != nil {
+		t.Fatal(err)
+	}
+	if !status.NeedsFirstUser || !strings.Contains(status.Closed, "apply_on_start") {
+		t.Fatalf("status: %+v", status)
 	}
 }
 

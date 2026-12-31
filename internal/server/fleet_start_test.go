@@ -124,8 +124,60 @@ func TestNoOwnerHint(t *testing.T) {
 					t.Fatalf("%d %q: %q", response.Code, body["error"], body["message"])
 				}
 			}
+			status := readStatus(t, srv)
+			want := tc.want
+			if tc.want == register {
+				want = ""
+			}
+			if status.Closed != want || !status.NeedsFirstUser {
+				t.Fatalf("status = %+v, want closed %q", status, want)
+			}
 			if counting.calls > 1 {
 				t.Fatalf("ListManagedResources calls = %d", counting.calls)
+			}
+		})
+	}
+}
+
+type statusBody struct {
+	NeedsFirstUser bool   `json:"needs_first_user"`
+	Closed         string `json:"first_registration_closed"`
+}
+
+func readStatus(t *testing.T, srv *Server) statusBody {
+	t.Helper()
+	response := httptest.NewRecorder()
+	srv.httpServer.Handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/status", nil))
+	var body statusBody
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", response.Code, response.Body)
+	}
+	return body
+}
+
+// The first request to a new server can be the status request of the web page.
+func TestStatusTellsThatFirstRegistrationIsClosed(t *testing.T) {
+	closed := "No owner account exists. " + firstRegistrationClosed
+	cases := map[string]struct {
+		mode                 string
+		setting, initialized bool
+		want                 string
+	}{
+		"legacy, setting on": {mode: "legacy", setting: true, want: closed},
+		"hybrid, setting on": {mode: "hybrid", setting: true, want: closed},
+		"not closed":         {mode: "legacy"},
+		"owner exists":       {mode: "legacy", setting: true, initialized: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			srv := NewWithRuntime("127.0.0.1:0", newMockStore(), make([]byte, 32), nil, tc.initialized, "http://127.0.0.1:14321",
+				slog.New(slog.DiscardHandler), RuntimeOptions{AuthMode: tc.mode, CloseFirstRegistration: tc.setting})
+			status := readStatus(t, srv)
+			if status.Closed != tc.want || status.NeedsFirstUser == tc.initialized {
+				t.Fatalf("status = %+v, want closed %q", status, tc.want)
 			}
 		})
 	}
