@@ -149,16 +149,22 @@ type statusBody struct {
 	Closed         string `json:"first_registration_closed"`
 }
 
-func readStatus(t *testing.T, srv *Server) statusBody {
+// getStatus reads the public status and requires HTTP 200.
+func getStatus(t *testing.T, srv *Server) *httptest.ResponseRecorder {
 	t.Helper()
 	response := httptest.NewRecorder()
 	srv.httpServer.Handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/status", nil))
-	var body statusBody
-	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-		t.Fatal(err)
-	}
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", response.Code, response.Body)
+	}
+	return response
+}
+
+func readStatus(t *testing.T, srv *Server) statusBody {
+	t.Helper()
+	var body statusBody
+	if err := json.Unmarshal(getStatus(t, srv).Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
 	}
 	return body
 }
@@ -208,14 +214,13 @@ func TestStatusRefreshesOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	response := httptest.NewRecorder()
-	srv.httpServer.Handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/status", nil))
+	response := getStatus(t, srv)
 	var body map[string]any
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
 	_, closed := body["first_registration_closed"]
-	if response.Code != http.StatusOK || body["initialized"] != true || body["needs_first_user"] != false || closed {
+	if body["initialized"] != true || body["needs_first_user"] != false || closed {
 		t.Fatalf("status = %d: %s", response.Code, response.Body)
 	}
 }
@@ -252,11 +257,7 @@ func TestStatusOwnerThrottle(t *testing.T) {
 			check := func(initialized bool, protected int, calls int32) {
 				t.Helper()
 				var body map[string]any
-				status := get("/v1/status")
-				if status.Code != http.StatusOK {
-					t.Fatalf("status = %d: %s", status.Code, status.Body)
-				}
-				if err := json.Unmarshal(status.Body.Bytes(), &body); err != nil {
+				if err := json.Unmarshal(getStatus(t, srv).Body.Bytes(), &body); err != nil {
 					t.Fatal(err)
 				}
 				// The closed notice stays until the replica finds an owner.
