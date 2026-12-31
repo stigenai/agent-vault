@@ -268,6 +268,22 @@ func TestStatusOwnerThrottle(t *testing.T) {
 		})
 	}
 
+	t.Run("local registration", func(t *testing.T) {
+		// The count stays at zero, so only the registration can set the flag.
+		limit, _ := ratelimit.LoadFromEnv()
+		srv := NewWithRuntime("127.0.0.1:0", &ownerCountStore{Store: newMockStore()}, make([]byte, 32), notify.New(nil), false,
+			"http://127.0.0.1:14321", slog.New(slog.DiscardHandler), RuntimeOptions{AuthMode: "legacy", RateLimit: limit})
+		response := httptest.NewRecorder()
+		srv.httpServer.Handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/v1/auth/register",
+			strings.NewReader(`{"email":"first@example.com","password":"long-enough-password"}`)))
+		if response.Code != http.StatusCreated {
+			t.Fatalf("register = %d: %s", response.Code, response.Body)
+		}
+		if status := readStatus(t, srv); !status.Initialized {
+			t.Fatalf("status = %+v", status)
+		}
+	})
+
 	t.Run("initialized at start", func(t *testing.T) {
 		counting := &ownerCountStore{Store: newMockStore()}
 		srv := NewWithRuntime("127.0.0.1:0", counting, make([]byte, 32), notify.New(nil), true, "http://127.0.0.1:14321",
