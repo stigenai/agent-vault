@@ -1148,6 +1148,37 @@ Manage the master password that wraps the data encryption key (DEK). All command
 Password changes only re-wrap the encryption key (one database row). No credentials are re-encrypted and no data is lost. If an instance restarts before the secret store is updated, it will fail to start with "wrong password" -- update the secret and restart to resolve.
 
 <AccordionGroup>
+  <Accordion title="agent-vault owner key-recovery recover">
+    Recover the data-encryption key (DEK) from an offline age wrapper. Set the configured provider wrapper as primary.
+
+    This command requires an SVID with the exact SPIFFE ID of an active instance owner. The SVID trust domain must match an entry in `auth.trust_domains`. See [Owner check and audit actor](/self-hosting/key-recovery#owner-check-and-audit-actor).
+
+    ```bash
+    agent-vault owner key-recovery recover --config <path> --recovery-wrapper <name> --new-primary <name> --identity-file <path> --confirm-recovery
+    ```
+
+    | Flag | Description |
+    |------|-------------|
+    | `--config` | Path to the active server TOML |
+    | `--recovery-wrapper` | Required. Name of the configured `age-x25519` recovery wrapper |
+    | `--new-primary` | Required. Name of the provider wrapper in `encryption.primary_wrapper` |
+    | `--identity-file` | Required. Path to the age X25519 private identity file. Use `-` for standard input |
+    | `--confirm-recovery` | Required. Confirms explicit offline key recovery |
+  </Accordion>
+
+  <Accordion title="agent-vault owner key-recovery history">
+    List key recovery audit events. This command requires an SVID with the exact SPIFFE ID of an active instance owner. The SVID trust domain must match an entry in `auth.trust_domains`. See [Owner check and audit actor](/self-hosting/key-recovery#owner-check-and-audit-actor).
+
+    ```bash
+    agent-vault owner key-recovery history --config <path> [--limit <count>]
+    ```
+
+    | Flag | Description |
+    |------|-------------|
+    | `--config` | Path to the active server TOML |
+    | `--limit` | Maximum number of events to show (1–200, default 50) |
+  </Accordion>
+
   <Accordion title="agent-vault owner key-recovery retire-password">
     Password mode without SPIRE cannot use this command. The `master-password` commands refuse to run while a provider wrapping is primary.
 
