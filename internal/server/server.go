@@ -75,6 +75,7 @@ type Server struct {
 	notifier          *notify.Notifier
 	initialized       atomic.Bool         // true when at least one owner account exists
 	lastInitCheck     atomic.Int64        // unix-millis of last DB check for initialization (throttle)
+	now               func() time.Time    // clock for that throttle; tests set it
 	baseURL           string              // externally-reachable base URL (e.g. "https://sb.example.com")
 	skillCLI          []byte              // embedded CLI skill content (served at GET /v1/skills/cli)
 	mitm              *mitm.Proxy         // transparent MITM proxy; nil only when --mitm-port 0
@@ -933,6 +934,7 @@ func NewWithRuntime(addr string, store Store, encKey []byte, notifier *notify.No
 		notifier:          notifier,
 		baseURL:           strings.TrimRight(baseURL, "/"),
 		logger:            logger,
+		now:               time.Now,
 		rateLimit:         rl,
 		rateLimitBase:     opts.RateLimit,
 		rateLimitEnvMasks: opts.RateLimitEnvMasks,
@@ -1178,7 +1180,7 @@ func (s *Server) ownerExists(ctx context.Context) bool {
 	if s.initialized.Load() {
 		return true
 	}
-	now, last := time.Now().UnixMilli(), s.lastInitCheck.Load()
+	now, last := s.now().UnixMilli(), s.lastInitCheck.Load()
 	if now-last < 2000 || !s.lastInitCheck.CompareAndSwap(last, now) {
 		return false
 	}

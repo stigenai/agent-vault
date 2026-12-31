@@ -273,13 +273,15 @@ func TestStatusOwnerThrottle(t *testing.T) {
 					t.Fatalf("CountAllOwners calls = %d, want %d", got, calls)
 				}
 			}
+			// A fixed clock makes the age of the last check exact.
+			now := time.Now()
+			srv.now = func() time.Time { return now }
 			check(false, http.StatusServiceUnavailable, 1)
 			counting.count, counting.err = 1, nil
 			check(false, http.StatusServiceUnavailable, 1)
-			// Inside the 2000 ms interval. The margin is for a slow runner.
-			srv.lastInitCheck.Store(time.Now().UnixMilli() - 1500)
+			srv.lastInitCheck.Store(now.UnixMilli() - 1999)
 			check(false, http.StatusServiceUnavailable, 1)
-			srv.lastInitCheck.Store(time.Now().UnixMilli() - 2000)
+			srv.lastInitCheck.Store(now.UnixMilli() - 2000)
 			// The owner now exists, so authentication refuses the request.
 			check(true, http.StatusUnauthorized, 2)
 			srv.lastInitCheck.Store(0)
