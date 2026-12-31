@@ -280,12 +280,13 @@ func TestStatusOwnerThrottle(t *testing.T) {
 			check(false, http.StatusServiceUnavailable, 1)
 			counting.count, counting.err = 1, nil
 			check(false, http.StatusServiceUnavailable, 1)
-			srv.lastInitCheck.Store(now.UnixMilli() - 1999)
+			// Only the clock moves, so the age comes from the time the server saved.
+			now = now.Add(1999 * time.Millisecond)
 			check(false, http.StatusServiceUnavailable, 1)
-			srv.lastInitCheck.Store(now.UnixMilli() - 2000)
+			now = now.Add(time.Millisecond)
 			// The owner now exists, so authentication refuses the request.
 			check(true, http.StatusUnauthorized, 2)
-			srv.lastInitCheck.Store(0)
+			now = now.Add(2000 * time.Millisecond)
 			check(true, http.StatusUnauthorized, 2)
 		})
 	}
