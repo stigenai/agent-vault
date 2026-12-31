@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
@@ -227,9 +226,7 @@ func TestRelayNetworkListenerRequiresExplicitOptIn(t *testing.T) {
 
 func TestRelayGracefulShutdownDrainsActiveStream(t *testing.T) {
 	remoteClient, remoteServer := net.Pipe()
-	dialed := make(chan struct{})
 	relayAddr, relay := startRelay(t, "central:443", func(context.Context, string, string) (net.Conn, error) {
-		close(dialed)
 		return remoteClient, nil
 	})
 	local, err := net.Dial("tcp", relayAddr)
@@ -237,7 +234,7 @@ func TestRelayGracefulShutdownDrainsActiveStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _ = io.WriteString(local, "CONNECT service.example:443 HTTP/1.1\r\n\r\n")
-	<-dialed
+	awaitForwardedLine(t, remoteServer)
 
 	done := make(chan error, 1)
 	go func() {
@@ -260,10 +257,7 @@ func TestRelayGracefulShutdownDrainsActiveStream(t *testing.T) {
 func TestRelayForcedShutdownCancelsActiveStream(t *testing.T) {
 	remoteClient, remoteServer := net.Pipe()
 	defer remoteServer.Close()
-	dialed := make(chan struct{})
-	var once sync.Once
 	relayAddr, relay := startRelay(t, "central:443", func(context.Context, string, string) (net.Conn, error) {
-		once.Do(func() { close(dialed) })
 		return remoteClient, nil
 	})
 
@@ -272,7 +266,7 @@ func TestRelayForcedShutdownCancelsActiveStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _ = io.WriteString(local, "CONNECT service.example:443 HTTP/1.1\r\n\r\n")
-	<-dialed
+	awaitForwardedLine(t, remoteServer)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
@@ -359,6 +353,17 @@ func TestRelayForcedShutdownCancelsPendingDial(t *testing.T) {
 	case <-dialCanceled:
 	case <-time.After(time.Second):
 		t.Fatal("pending central dial was not canceled")
+	}
+}
+
+// awaitForwardedLine returns when the relay tracks the stream. The relay sends
+// the request line to the remote only after that. A dial signal is too early:
+// Shutdown can then refuse the stream and return nil.
+func awaitForwardedLine(t *testing.T, remote net.Conn) {
+	t.Helper()
+	_ = remote.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := bufio.NewReader(remote).ReadString('\n'); err != nil {
+		t.Fatalf("read forwarded request line: %v", err)
 	}
 }
 
