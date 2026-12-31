@@ -33,7 +33,17 @@ description: "Complete reference for all Agent Vault CLI commands."
     | Variable | Description |
     |----------|-------------|
     | `PORT` | Server listen port (default `14321`). The `--port` flag takes precedence. |
+    | `AGENT_VAULT_HOST` | Server bind host (default `127.0.0.1`). The `--host` flag takes precedence. |
+    | `AGENT_VAULT_MITM_PORT` | Transparent proxy port (default `14322`, `0` disables it). The `--mitm-port` flag takes precedence. |
+    | `AGENT_VAULT_DETACH` | Set to `true` to run the server in the background (default `false`). The `--detach` flag takes precedence. |
     | `DATABASE_URL` | PostgreSQL connection URL (e.g. `postgres://user:pass@host:5432/agentvault`). When set, Agent Vault uses Postgres instead of SQLite. The `--database-url` flag takes precedence. See [PostgreSQL](/self-hosting/postgres). |
+    | `AGENT_VAULT_SQLITE_PATH` | SQLite database file (default `~/.agent-vault/agent-vault.db`). Do not set it with `DATABASE_URL`. |
+    | `DB_MAX_OPEN_CONNS` | Maximum open Postgres connections per instance (default `25`). |
+    | `DB_MAX_IDLE_CONNS` | Maximum idle Postgres connections per instance (default `10`). |
+    | `DB_CONN_MAX_LIFETIME` | Maximum lifetime of a Postgres connection, as a Go duration (default `5m`). |
+    | `DB_CONNECT_TIMEOUT` | PostgreSQL startup connection timeout, `1s` through `1m` (default `10s`). |
+    | `DB_TLS_MODE` | PostgreSQL TLS policy: `disable`, `require`, `verify-ca`, or `verify-full`. |
+    | `DB_TLS_ROOT_CERT` | Absolute path of the PostgreSQL CA bundle. Required with `verify-ca` or `verify-full`. |
     | `AGENT_VAULT_MASTER_PASSWORD` | Derives a KEK that wraps the data encryption key. Omit for passwordless mode. |
     | `AGENT_VAULT_LOG_LEVEL` | Fallback for `--log-level` when the flag is not set. Accepts `info` or `debug`. |
     | `AGENT_VAULT_FLEET_APPLY_ON_START` | Local path of a fleet TOML file that the server applies at start, with the meaning of `config apply --yes`. Overrides `fleet.apply_on_start`. |
@@ -41,6 +51,16 @@ description: "Complete reference for all Agent Vault CLI commands."
     | `AGENT_VAULT_MAX_REQUEST_BYTES` | Maximum request body bytes forwarded to upstreams (default `1073741824` = 1 GiB). The `--max-request-bytes` flag takes precedence. |
     | `AGENT_VAULT_ADDR` | Externally-reachable base URL (e.g. `https://agent-vault.example.com`). Used for links in emails, invites, and discovery, and the hostname is added as a SubjectAltName on every MITM leaf cert so clients that TLS-verify against the proxy's own hostname succeed without a shim. Falls back to `https://<FLY_APP_NAME>.fly.dev` on Fly.io, then `http://{host}:{port}`. The **Connect Your Agent** modal pre-fills the agent address from this value when set; when unset, the modal renders a literal `<AGENT_VAULT_ADDR>` placeholder. |
     | `FLY_APP_NAME` | Auto-detected on Fly.io. When `AGENT_VAULT_ADDR` is unset, derives the base URL as `https://<FLY_APP_NAME>.fly.dev`. |
+    | `AGENT_VAULT_ALLOW_PRIVATE_RANGES` | Allow the proxy to dial private and reserved IP ranges (default `false`). Cloud metadata endpoints stay blocked. |
+    | `AGENT_VAULT_NETWORK_ALLOWLIST` | Comma-separated CIDRs or IPs that the proxy can dial when private ranges are blocked. |
+    | `AGENT_VAULT_TRUSTED_PROXIES` | Comma-separated CIDRs of reverse proxies whose `X-Forwarded-For` headers the server accepts. |
+    | `AGENT_VAULT_AUTH_MODE` | Authentication mode: `legacy` (default), `hybrid`, or `spiffe`. `hybrid` and `spiffe` need an `https://` `AGENT_VAULT_ADDR`. |
+    | `AGENT_VAULT_AUTH_WORKLOAD_API` | The absolute `unix:///` socket of the SPIRE Workload API that the server uses. |
+    | `AGENT_VAULT_AUTH_TRUST_DOMAINS` | Comma-separated trust-domain URIs that the server accepts (e.g., `spiffe://cluster.example`). |
+    | `AGENT_VAULT_BOOTSTRAP_OWNER_IDS` | Comma-separated exact SPIFFE IDs of the first owners. Required in `spiffe` mode. Do not set it in other modes. |
+    | `AGENT_VAULT_VAULT` | Client setting: the vault that the CLI uses. |
+    | `SPIFFE_ENDPOINT_SOCKET` | Client setting: `unix://` socket of the SPIRE Workload API. Also the default socket for a `spiffe-jwt-svid` secret provider. |
+    | `AGENT_VAULT_SPIFFE_TRUST_DOMAINS` | Client setting: comma-separated trust-domain URIs (`spiffe://...`) that the CLI accepts. |
     | `AGENT_VAULT_SMTP_HOST` | SMTP server host. If unset, email notifications are silently disabled. |
     | `AGENT_VAULT_SMTP_PORT` | SMTP server port (default `587`) |
     | `AGENT_VAULT_SMTP_USERNAME` | SMTP username |
@@ -67,6 +87,13 @@ description: "Complete reference for all Agent Vault CLI commands."
     | `INFISICAL_LDAP_AUTH_USERNAME` | LDAP bind username. |
     | `INFISICAL_LDAP_AUTH_PASSWORD` | LDAP bind password. |
     | `AGENT_VAULT_TELEMETRY` | Set to `false` to disable anonymous usage telemetry. No credential values or request payloads are ever included. |
+    | `AGENT_VAULT_METRICS_ENABLED` | Set to `true` to serve `GET /metrics` to authenticated callers (default `false`). |
+    | `AGENT_VAULT_CONFIG` | Path of the runtime TOML file (default `/etc/agent-vault/server.toml`, if the file exists). The `--config` flag takes precedence. |
+    | `AGENT_VAULT_RELAY_LISTEN` | Listen address of the workload relay (default `127.0.0.1:14322`). |
+    | `AGENT_VAULT_RELAY_REMOTE` | Address of the Agent Vault proxy that the relay connects to. Overrides `relay.remote_address`. |
+    | `AGENT_VAULT_RELAY_LISTENER_MODE` | `loopback` or `network`. Overrides `relay.listener_mode`. See [Workload relay listener](/self-hosting/runtime-configuration#workload-relay-listener). |
+    | `AGENT_VAULT_RELAY_METRICS_ADDRESS` | Address of the relay metrics listener. Overrides `relay.metrics_address`. |
+    | `AGENT_VAULT_DEV_MODE` | Set to `true` to accept internal and localhost hosts in services and proposals. Do not use it in production, because it removes a safety check. |
   </Accordion>
 
   <Accordion title="agent-vault server stop">

@@ -10,13 +10,25 @@ For fleet deployments, these variables can be migrated incrementally to a valida
 | Variable | Required | Description |
 |----------|----------|-------------|
 | `PORT` | Optional (defaults to `14321`) | The TCP port the server listens on. Overridden by `--port`. |
+| `AGENT_VAULT_CONFIG` | Optional (defaults to `/etc/agent-vault/server.toml`, if the file exists) | Path of the [runtime TOML file](/self-hosting/runtime-configuration). The `--config` flag takes precedence. |
+| `AGENT_VAULT_HOST` | Optional (defaults to `127.0.0.1`) | The host that the server binds to. The `--host` flag takes precedence. |
+| `AGENT_VAULT_MITM_PORT` | Optional (defaults to `14322`) | The port of the transparent proxy. Set to `0` to disable the proxy. The `--mitm-port` flag takes precedence. |
+| `AGENT_VAULT_DETACH` | Optional (defaults to `false`) | Set to `true` to run the server in the background. The `--detach` flag takes precedence. |
 | `DATABASE_URL` | Optional (defaults to SQLite) | PostgreSQL connection URL for [production deployments](/self-hosting/postgres). When set, Agent Vault uses Postgres instead of the built-in SQLite database. All instances must share the same URL. Supports `sslmode` (e.g. `?sslmode=require`). Example: `postgres://user:password@host:5432/agentvault`. Overridden by `--database-url`. |
+| `AGENT_VAULT_SQLITE_PATH` | Optional (defaults to `~/.agent-vault/agent-vault.db`) | The path of the SQLite database file. Do not set it with `DATABASE_URL`, because the server then does not start. |
 | `AGENT_VAULT_MASTER_PASSWORD` | Recommended (passwordless mode if unset) | The master password used to derive the KEK that wraps the data encryption key. Source via your platform's secret store (e.g., `fly secrets set`, Docker secrets); falls back to `--password-stdin` or an interactive prompt. |
 | `AGENT_VAULT_ADDR` | Optional (auto-derived) | The externally-reachable base URL of the server (e.g., `https://vault.example.com`). Used for invite links, discovery responses, and MITM cert SANs. Falls back to `https://<FLY_APP_NAME>.fly.dev` on Fly.io, then `http://{host}:{port}`. |
 | `FLY_APP_NAME` | Set by Fly.io | The Fly.io app name. Used to derive `AGENT_VAULT_ADDR` when unset. |
 | `AGENT_VAULT_ALLOW_PRIVATE_RANGES` | Optional (defaults to `false`) | Whether the proxy may dial private/reserved IP ranges (RFC-1918, loopback, link-local, IPv6 ULA, CGN). Cloud metadata endpoints stay blocked either way. |
 | `AGENT_VAULT_NETWORK_ALLOWLIST` | Optional | Comma-separated CIDRs or bare IPs the proxy may dial when `AGENT_VAULT_ALLOW_PRIVATE_RANGES=false` (e.g., `10.163.0.0/16,192.168.1.1`). |
 | `AGENT_VAULT_TRUSTED_PROXIES` | Optional | Comma-separated CIDRs of reverse proxies whose `X-Forwarded-For` headers are honored (e.g., `10.0.0.0/8,172.16.0.0/12`). |
+| `AGENT_VAULT_AUTH_MODE` | Optional (defaults to `legacy`) | The authentication mode: `legacy`, `hybrid`, or `spiffe`. `hybrid` and `spiffe` need an `https://` `AGENT_VAULT_ADDR`. See [SPIFFE authentication modes](/self-hosting/runtime-configuration#spiffe-authentication-modes). |
+| `AGENT_VAULT_AUTH_WORKLOAD_API` | Required in `hybrid` and `spiffe` modes | The absolute `unix:///` socket of the SPIRE Workload API that the server uses. |
+| `AGENT_VAULT_AUTH_TRUST_DOMAINS` | Required in `hybrid` and `spiffe` modes | Comma-separated trust-domain URIs that the server accepts (e.g., `spiffe://cluster.example`). |
+| `AGENT_VAULT_BOOTSTRAP_OWNER_IDS` | Required in `spiffe` mode only | Comma-separated exact SPIFFE IDs of the first owners. Each ID must be in a trusted domain. Do not set it in `legacy` or `hybrid` mode. |
+| `AGENT_VAULT_VAULT` | Optional (CLI) | The vault that the CLI uses. |
+| `SPIFFE_ENDPOINT_SOCKET` | Optional | The `unix://` socket of the SPIRE Workload API that the CLI uses. It is also the default socket for a `spiffe-jwt-svid` secret provider. |
+| `AGENT_VAULT_SPIFFE_TRUST_DOMAINS` | Optional (CLI) | Comma-separated trust-domain URIs (`spiffe://...`) that the CLI accepts for the server. |
 | `AGENT_VAULT_LOG_LEVEL` | Optional (defaults to `info`) | Log verbosity. One of: `info`, `debug`. `debug` adds one structured line per proxied request (no credential values). Overridden by `--log-level`. |
 | `AGENT_VAULT_FLEET_APPLY_ON_START` | Optional (disabled) | Local path of a fleet TOML file that the server applies before it opens its listeners. Overrides `fleet.apply_on_start`. |
 | `AGENT_VAULT_RATELIMIT_PROFILE` | Optional (defaults to `default`) | Rate-limit preset. One of: `default`, `strict` (≈0.5× the defaults), `loose` (≈2×), `off`. |
@@ -88,3 +100,9 @@ Agent Vault collects anonymous usage telemetry to help improve the product. No c
 | Variable | Required | Description |
 |----------|----------|-------------|
 | `AGENT_VAULT_TELEMETRY` | Optional (defaults to `true`) | Set to `false` to disable anonymous usage telemetry. Also overridable with `--telemetry=false` on the CLI. |
+| `AGENT_VAULT_METRICS_ENABLED` | Optional (defaults to `false`) | Set to `true` to serve `GET /metrics` to authenticated callers. |
+| `AGENT_VAULT_RELAY_LISTEN` | Optional (defaults to `127.0.0.1:14322`) | Listen address of the workload relay. Overrides `relay.listen_address`. |
+| `AGENT_VAULT_RELAY_REMOTE` | Required for the relay if `relay.remote_address` is unset | Address of the Agent Vault proxy that the relay connects to. Overrides `relay.remote_address`. |
+| `AGENT_VAULT_RELAY_LISTENER_MODE` | Optional (defaults to `loopback`) | `loopback` or `network`. Overrides `relay.listener_mode`. See [Workload relay listener](/self-hosting/runtime-configuration#workload-relay-listener). |
+| `AGENT_VAULT_RELAY_METRICS_ADDRESS` | Optional (disabled) | Address of the relay metrics listener. Overrides `relay.metrics_address`. |
+| `AGENT_VAULT_DEV_MODE` | Optional (defaults to `false`) | Set to `true` to accept internal and localhost hosts in services and proposals. Do not use it in production, because it removes a safety check. |
