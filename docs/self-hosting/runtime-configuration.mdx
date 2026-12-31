@@ -343,6 +343,8 @@ If the instance has a master password, type it at the unlock question. Then crea
 
 After a load, `POST /v1/auth/register` refuses the first account, also when the setting is off. The reason is that the loaded values stay in the database. In general, it refuses the first account while a managed resource exists.
 
+While the server refuses this account, `GET /v1/status` gives the refusal text in `first_registration_closed`. The `/register` page shows this text and no form. In `spiffe` mode, the field is present while no owner exists.
+
 In `legacy` and `hybrid` mode, there is no offline command that makes the first owner. If you have no terminal, make the owner before the first load. While no owner and no managed resource exist and the setting is off, any person who can connect can register as the owner.
 
 A load does not notice an owner who registered before it. Set `fleet.apply_on_start` from the first start. If the server ran without this setting, examine the list of owners before the first load. Examine the users and the agents, because each can have the instance role `owner`.
