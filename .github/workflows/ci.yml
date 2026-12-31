@@ -69,8 +69,8 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
 
-      - name: Build frontend (tsc + vite)
-        run: cd web && npm ci && npm run build
+      - name: Test and build frontend (node --test, tsc, vite)
+        run: cd web && npm ci && npm test && npm run build
 
   # Security-critical: always run on every PR. Path-gating these would mean
   # a missed filter entry (e.g. a new //go:embed target) silently turns the

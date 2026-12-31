@@ -41,6 +41,7 @@ export interface AuthContext {
 export interface InstanceStatus {
   initialized?: boolean;
   needs_first_user?: boolean;
+  first_registration_closed?: string;
   allowed_email_domains?: string[];
   invite_only?: boolean;
   base_url?: string;

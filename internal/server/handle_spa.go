@@ -86,6 +86,10 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"initialized":      s.initialized,
 		"needs_first_user": !s.initialized,
 	}
+	// The web page shows this text in place of a form that the server refuses.
+	if !s.initialized && (s.authMode == "spiffe" || s.firstRegistrationIsClosed()) {
+		resp["first_registration_closed"] = s.noOwnerMessage()
+	}
 
 	// Expose base_url only when the operator has explicitly set
 	// AGENT_VAULT_ADDR. Auto-derived fallbacks may not be reachable from a
