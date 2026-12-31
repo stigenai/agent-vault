@@ -37,42 +37,41 @@ func EnsureInstanceBinding(ctx context.Context, persistence store.KeyWrappingSto
 // more from persistence, then atomically promoted. Existing password wrapping
 // remains as a rolling-version compatibility path; plaintext legacy storage is
 // cleared in the promotion transaction.
-func EnsurePrimary(ctx context.Context, persistence store.KeyWrappingStore, wrapper KeyWrapper, dek []byte, binding Binding) (*store.DEKWrappingRecord, error) {
-	return ensurePrimary(ctx, persistence, wrapper, dek, binding, func(record *store.DEKWrappingRecord) error {
-		return persistence.PromoteDEKWrapping(ctx, record.ID, true)
-	})
+func EnsurePrimary(ctx context.Context, persistence store.KeyWrappingStore, wrapper KeyWrapper, dek []byte, binding Binding, actor string) (*store.DEKWrappingRecord, error) {
+	record, err := wrapRecord(ctx, wrapper, dek, binding)
+	if err != nil {
+		return nil, err
+	}
+	err = persistence.PutDEKWrapping(ctx, record, true, actor)
+	if errors.Is(err, store.ErrDEKWrappingDiffers) {
+		// A stored row never changes, so one verification is sufficient.
+		if record, err = findWrapping(ctx, persistence, wrapper.Identity(), record.KeyVersion); err != nil {
+			return nil, err
+		}
+		if err := verifyPersisted(ctx, wrapper, record, dek, binding); err != nil {
+			return nil, err
+		}
+		err = persistence.PutDEKWrapping(ctx, record, true, actor)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("persist verified DEK wrapping: %w", err)
+	}
+	return confirmPrimary(ctx, persistence, record)
 }
 
-// EnsureRecoveryPrimary follows the same verified add-before-retire workflow,
-// but commits promotion together with a secret-free recovery audit record.
-func EnsureRecoveryPrimary(ctx context.Context, persistence store.KeyRecoveryStore, wrapper KeyWrapper, dek []byte, binding Binding, event store.KeyRecoveryEvent) (*store.DEKWrappingRecord, error) {
-	return ensurePrimary(ctx, persistence, wrapper, dek, binding, func(record *store.DEKWrappingRecord) error {
-		return persistence.PromoteDEKWrappingWithRecoveryAudit(ctx, record.ID, event)
-	})
-}
-
-func ensurePrimary(ctx context.Context, persistence store.KeyWrappingStore, wrapper KeyWrapper, dek []byte, binding Binding, promote func(*store.DEKWrappingRecord) error) (*store.DEKWrappingRecord, error) {
+func wrapRecord(ctx context.Context, wrapper KeyWrapper, dek []byte, binding Binding) (*store.DEKWrappingRecord, error) {
 	wrapped, err := WrapAndVerify(ctx, wrapper, dek, binding)
 	if err != nil {
 		return nil, err
 	}
-	record := &store.DEKWrappingRecord{
+	return &store.DEKWrappingRecord{
 		Provider: wrapper.Identity().Provider, KeyID: wrapper.Identity().KeyID,
 		KeyVersion: wrapped.KeyVersion, WrappedDEK: wrapped.Ciphertext,
 		Status: store.DEKWrappingActive, VerifiedAt: time.Now().UTC(),
-	}
-	if err := persistence.InsertDEKWrapping(ctx, record); err != nil {
-		record, err = findWrapping(ctx, persistence, wrapper.Identity(), wrapped.KeyVersion)
-		if err != nil {
-			return nil, fmt.Errorf("persist verified DEK wrapping: %w", err)
-		}
-	}
-	if err := verifyPersisted(ctx, wrapper, record, dek, binding); err != nil {
-		return nil, err
-	}
-	if err := promote(record); err != nil {
-		return nil, err
-	}
+	}, nil
+}
+
+func confirmPrimary(ctx context.Context, persistence store.KeyWrappingStore, record *store.DEKWrappingRecord) (*store.DEKWrappingRecord, error) {
 	primary, err := persistence.GetPrimaryDEKWrapping(ctx)
 	if err != nil {
 		return nil, err
@@ -83,11 +82,33 @@ func ensurePrimary(ctx context.Context, persistence store.KeyWrappingStore, wrap
 	return primary, nil
 }
 
+// EnsureRecoveryPrimary follows the same verified add-before-retire workflow,
+// but commits promotion together with a secret-free recovery audit record.
+func EnsureRecoveryPrimary(ctx context.Context, persistence store.KeyRecoveryStore, wrapper KeyWrapper, dek []byte, binding Binding, event store.KeyRecoveryEvent) (*store.DEKWrappingRecord, error) {
+	record, err := wrapRecord(ctx, wrapper, dek, binding)
+	if err != nil {
+		return nil, err
+	}
+	if err := persistence.InsertDEKWrapping(ctx, record); err != nil {
+		record, err = findWrapping(ctx, persistence, wrapper.Identity(), record.KeyVersion)
+		if err != nil {
+			return nil, fmt.Errorf("persist verified DEK wrapping: %w", err)
+		}
+	}
+	if err := verifyPersisted(ctx, wrapper, record, dek, binding); err != nil {
+		return nil, err
+	}
+	if err := persistence.PromoteDEKWrappingWithRecoveryAudit(ctx, record.ID, event); err != nil {
+		return nil, err
+	}
+	return confirmPrimary(ctx, persistence, record)
+}
+
 // EnsureAdditional persists a non-primary wrapping. Provider-backed wrappers
 // receive full unwrap verification. The recovery-only age wrapper is verified
 // by successful public-recipient encryption and remains impossible to unwrap
 // through the generic startup path.
-func EnsureAdditional(ctx context.Context, persistence store.KeyWrappingStore, wrapper KeyWrapper, dek []byte, binding Binding) (*store.DEKWrappingRecord, error) {
+func EnsureAdditional(ctx context.Context, persistence store.KeyWrappingStore, wrapper KeyWrapper, dek []byte, binding Binding, actor string) (*store.DEKWrappingRecord, error) {
 	var wrapped WrappedDEK
 	var err error
 	if wrapper.Identity().Provider == "age-x25519" {
@@ -103,8 +124,8 @@ func EnsureAdditional(ctx context.Context, persistence store.KeyWrappingStore, w
 		KeyVersion: wrapped.KeyVersion, WrappedDEK: wrapped.Ciphertext,
 		Status: store.DEKWrappingActive, VerifiedAt: time.Now().UTC(),
 	}
-	if err := persistence.InsertDEKWrapping(ctx, record); err != nil {
-		return findWrapping(ctx, persistence, wrapper.Identity(), wrapped.KeyVersion)
+	if err := persistence.PutDEKWrapping(ctx, record, false, actor); err != nil {
+		return nil, err
 	}
 	return record, nil
 }

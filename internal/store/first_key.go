@@ -27,7 +27,7 @@ const encryptedRows = `SELECT
 // CreateProviderKey writes the master key record and its primary wrapping in
 // one transaction. It writes only to a database with no key and no encrypted
 // value. It returns ErrKeyExists or ErrKeyRowsLost if it writes nothing.
-func (s *SQLStore) CreateProviderKey(ctx context.Context, record *MasterKeyRecord, wrapping *DEKWrappingRecord) error {
+func (s *SQLStore) CreateProviderKey(ctx context.Context, record *MasterKeyRecord, wrapping *DEKWrappingRecord, actor string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -63,12 +63,21 @@ VALUES (1, ?, ?) ON CONFLICT(id) DO NOTHING`), record.Sentinel, record.SentinelN
 	if rows != 0 {
 		return ErrKeyRowsLost
 	}
+	id := newUUID()
 	if _, err := tx.ExecContext(ctx, s.dialect.Rebind(`INSERT INTO dek_wrappings
 (id, master_key_id, provider, key_id, key_version, wrapped_dek, status, verified_at)
 VALUES (?, 1, ?, ?, ?, ?, ?, ?)`),
-		newUUID(), wrapping.Provider, wrapping.KeyID, wrapping.KeyVersion, wrapping.WrappedDEK,
+		id, wrapping.Provider, wrapping.KeyID, wrapping.KeyVersion, wrapping.WrappedDEK,
 		DEKWrappingPrimary, s.dialect.FormatTime(wrapping.VerifiedAt)); err != nil {
 		return fmt.Errorf("insert DEK wrapping: %w", err)
+	}
+	if err := s.insertKeyRecoveryEventTx(ctx, tx, KeyRecoveryEvent{
+		ActorID: actor, ActorSPIFFEID: actor,
+		RecoveryWrappingID: id, RecoveryProvider: wrapping.Provider, RecoveryKeyID: wrapping.KeyID,
+		NewPrimaryWrappingID: id, NewPrimaryProvider: wrapping.Provider,
+		NewPrimaryKeyID: wrapping.KeyID, NewPrimaryKeyVersion: wrapping.KeyVersion,
+	}); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
