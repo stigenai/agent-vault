@@ -186,7 +186,7 @@ func promote(t *testing.T, db *store.SQLStore, wrappers map[string]keywrap.KeyWr
 		t.Fatal(err)
 	}
 	dek := unlocked.Key()
-	if _, err := keywrap.EnsurePrimary(ctx, db, wrappers["kms"], dek, binding); err != nil {
+	if _, err := keywrap.EnsurePrimary(ctx, db, wrappers["kms"], dek, binding, serverStartActor); err != nil {
 		t.Fatal(err)
 	}
 }

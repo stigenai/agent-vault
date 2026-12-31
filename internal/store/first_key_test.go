@@ -12,7 +12,142 @@ import (
 
 func firstKey() (*MasterKeyRecord, *DEKWrappingRecord) {
 	return &MasterKeyRecord{Sentinel: []byte("sentinel"), SentinelNonce: []byte("nonce")},
-		&DEKWrappingRecord{Provider: "test-kms", KeyID: "key", WrappedDEK: []byte("wrapped"), VerifiedAt: time.Now()}
+		&DEKWrappingRecord{Provider: "test-kms", KeyID: "key", KeyVersion: "v1", WrappedDEK: []byte("wrapped"), VerifiedAt: time.Now()}
+}
+
+func TestPutDEKWrapping(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "put.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	master, _ := firstKey()
+	_, initial := firstKey()
+	initial.Status = DEKWrappingActive
+	if err := db.PutDEKWrapping(ctx, initial, true, "server-start"); err == nil {
+		t.Fatal("write passed without a master key")
+	}
+	if err := db.SetMasterKeyRecord(ctx, master); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PutDEKWrapping(ctx, initial, true, ""); err == nil {
+		t.Fatal("write passed without an audit actor")
+	}
+	invalid := *initial
+	invalid.VerifiedAt = time.Time{}
+	if err := db.PutDEKWrapping(ctx, &invalid, true, "server-start"); err == nil {
+		t.Fatal("write passed without verification")
+	}
+	record := DEKWrappingRecord{Provider: "test-kms", KeyID: "key", KeyVersion: "1", WrappedDEK: []byte("test"), Status: DEKWrappingActive, VerifiedAt: time.Now()}
+	for _, primary := range []bool{false, false, true, true, false} {
+		if err := db.PutDEKWrapping(ctx, &record, primary, "server-start"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if record.Status != DEKWrappingPrimary {
+		t.Fatalf("status = %s", record.Status)
+	}
+	record.WrappedDEK = []byte("different")
+	if err := db.PutDEKWrapping(ctx, &record, true, "server-start"); !errors.Is(err, ErrDEKWrappingDiffers) {
+		t.Fatalf("different bytes: %v", err)
+	}
+	events, err := db.ListKeyRecoveryEvents(ctx, 10)
+	if err != nil || len(events) != 2 {
+		t.Fatalf("event count = %d, error = %v", len(events), err)
+	}
+	for _, event := range events {
+		if event.ActorID != "server-start" || event.RecoveryWrappingID != record.ID ||
+			event.RecoveryProvider != record.Provider || event.RecoveryKeyID != record.KeyID {
+			t.Fatal("incorrect audit subject")
+		}
+	}
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`CREATE TRIGGER reject_audit BEFORE INSERT ON key_recovery_events
+		BEGIN SELECT RAISE(ABORT, 'audit event refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+	_, next := firstKey()
+	next.KeyID = "next"
+	next.Status = DEKWrappingActive
+	for _, primary := range []bool{false, true} {
+		if err := db.PutDEKWrapping(ctx, next, primary, "server-start"); err == nil {
+			t.Fatal("write passed after the audit write failed")
+		}
+		rows, err := db.ListDEKWrappings(ctx, true)
+		if err != nil || len(rows) != 1 || rows[0].KeyID != "key" || rows[0].Status != DEKWrappingPrimary {
+			t.Fatalf("failed write changed the wrappings, error = %v", err)
+		}
+	}
+	next.Status = DEKWrappingRetired
+	if err := db.InsertDEKWrapping(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	next.Status = DEKWrappingActive
+	next.ID = ""
+	if err := db.PutDEKWrapping(ctx, next, true, "server-start"); err == nil || err.Error() != "the DEK wrapping is retired" {
+		t.Fatalf("retired wrapping: %v", err)
+	}
+}
+
+func TestPutDEKWrappingReplicas(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "replicas.db")
+	var replicas []*SQLStore
+	for range 4 {
+		db, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		replicas = append(replicas, db)
+	}
+	checkPutDEKWrappingReplicas(t, replicas)
+}
+
+func TestPostgresHAPutDEKWrapping(t *testing.T) {
+	replicas := newPostgresHATestDatabase(t).openReplicas(t, 4)
+	defer closePostgresHAStores(replicas)
+	checkPutDEKWrappingReplicas(t, replicas)
+}
+
+func checkPutDEKWrappingReplicas(t *testing.T, replicas []*SQLStore) {
+	t.Helper()
+	ctx := context.Background()
+	master, _ := firstKey()
+	if err := replicas[0].SetMasterKeyRecord(ctx, master); err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	results := make(chan error, len(replicas))
+	for i, replica := range replicas {
+		go func() {
+			<-start
+			_, row := firstKey()
+			row.Status = DEKWrappingActive
+			row.WrappedDEK = []byte{byte(i + 1)}
+			results <- replica.PutDEKWrapping(ctx, row, true, "server-start")
+		}()
+	}
+	close(start)
+	succeeded := 0
+	for range replicas {
+		switch err := <-results; {
+		case err == nil:
+			succeeded++
+		case errors.Is(err, ErrDEKWrappingDiffers):
+		default:
+			t.Errorf("put wrapping: %v", err)
+		}
+	}
+	events, err := replicas[0].ListKeyRecoveryEvents(ctx, 10)
+	if succeeded != 1 || err != nil || len(events) != 1 {
+		t.Fatalf("writes = %d, events = %d, error = %v", succeeded, len(events), err)
+	}
 }
 
 func TestCreateProviderKey(t *testing.T) {
@@ -24,7 +159,7 @@ func TestCreateProviderKey(t *testing.T) {
 	defer func() { _ = db.Close() }()
 
 	record, wrapping := firstKey()
-	if err := db.CreateProviderKey(ctx, record, wrapping); err != nil {
+	if err := db.CreateProviderKey(ctx, record, wrapping, "server-start"); err != nil {
 		t.Fatal(err)
 	}
 	primary, err := db.GetPrimaryDEKWrapping(ctx)
@@ -33,7 +168,7 @@ func TestCreateProviderKey(t *testing.T) {
 	}
 	second, secondWrapping := firstKey()
 	second.Sentinel = []byte("other")
-	if err := db.CreateProviderKey(ctx, second, secondWrapping); !errors.Is(err, ErrKeyExists) {
+	if err := db.CreateProviderKey(ctx, second, secondWrapping, "server-start"); !errors.Is(err, ErrKeyExists) {
 		t.Fatalf("second create: %v", err)
 	}
 	stored, err := db.GetMasterKeyRecord(ctx)
@@ -78,7 +213,7 @@ func TestCreateProviderKeyRefusesEncryptedData(t *testing.T) {
 				t.Fatal(err)
 			}
 			record, wrapping := firstKey()
-			if err := db.CreateProviderKey(ctx, record, wrapping); !errors.Is(err, ErrKeyRowsLost) {
+			if err := db.CreateProviderKey(ctx, record, wrapping, "server-start"); !errors.Is(err, ErrKeyRowsLost) {
 				t.Fatalf("err = %v", err)
 			}
 			if _, err := db.GetPrimaryDEKWrapping(ctx); !errors.Is(err, sql.ErrNoRows) {
@@ -112,7 +247,7 @@ func TestCreateProviderKeyConcurrent(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			record, wrapping := firstKey()
-			results <- db.CreateProviderKey(context.Background(), record, wrapping)
+			results <- db.CreateProviderKey(context.Background(), record, wrapping, "server-start")
 		}()
 	}
 	wg.Wait()
@@ -142,7 +277,7 @@ func TestPostgresHACreateProviderKey(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			record, wrapping := firstKey()
-			results <- db.CreateProviderKey(ctx, record, wrapping)
+			results <- db.CreateProviderKey(ctx, record, wrapping, "server-start")
 		}()
 	}
 	wg.Wait()
@@ -163,7 +298,7 @@ func TestPostgresHACreateProviderKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	record, wrapping := firstKey()
-	if err := replicas[0].CreateProviderKey(ctx, record, wrapping); !errors.Is(err, ErrKeyRowsLost) {
+	if err := replicas[0].CreateProviderKey(ctx, record, wrapping, "server-start"); !errors.Is(err, ErrKeyRowsLost) {
 		t.Fatalf("lost wrappings: %v", err)
 	}
 }

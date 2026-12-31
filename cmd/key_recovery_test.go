@@ -48,7 +48,7 @@ func TestPerformKeyRecoveryPromotesAndAuditsAtomically(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldPrimary := &commandTestWrapper{identity: keywrap.Identity{Provider: "test-kms", KeyID: "failed-key"}}
-	if _, err := keywrap.EnsurePrimary(ctx, db, oldPrimary, original.Key(), binding); err != nil {
+	if _, err := keywrap.EnsurePrimary(ctx, db, oldPrimary, original.Key(), binding, serverStartActor); err != nil {
 		t.Fatal(err)
 	}
 	ageIdentity, err := age.GenerateX25519Identity()
@@ -59,7 +59,7 @@ func TestPerformKeyRecoveryPromotesAndAuditsAtomically(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := keywrap.EnsureAdditional(ctx, db, recovery, original.Key(), binding); err != nil {
+	if _, err := keywrap.EnsureAdditional(ctx, db, recovery, original.Key(), binding, serverStartActor); err != nil {
 		t.Fatal(err)
 	}
 	spiffeID := "spiffe://cluster.example/ns/operators/sa/recovery"
@@ -83,7 +83,7 @@ func TestPerformKeyRecoveryPromotesAndAuditsAtomically(t *testing.T) {
 	if err != nil || primary.KeyID != "failed-key" {
 		t.Fatalf("failed recovery changed primary = %#v, %v", primary, err)
 	}
-	events, err := db.ListKeyRecoveryEvents(ctx, 10)
+	events, err := ownerEvents(ctx, db)
 	if err != nil || len(events) != 0 {
 		t.Fatalf("failed recovery wrote audit success = %#v, %v", events, err)
 	}
@@ -110,7 +110,11 @@ func TestPerformKeyRecoveryPromotesAndAuditsAtomically(t *testing.T) {
 		}
 		return text
 	}
-	newPrimary.wrapCalls = 0
+	baselineEvents, err := db.ListKeyRecoveryEvents(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newPrimary.wrapCalls.Store(0)
 	for _, input := range []struct{ name, content string }{
 		{"comments only", headers},
 		{"two identities", headers + key + wrongIdentity.String() + "\n"},
@@ -124,7 +128,7 @@ func TestPerformKeyRecoveryPromotesAndAuditsAtomically(t *testing.T) {
 				t.Fatal("failed recovery did not preserve the primary")
 			}
 			events, err := db.ListKeyRecoveryEvents(ctx, 10)
-			if err != nil || len(events) != 0 || newPrimary.wrapCalls != 0 {
+			if err != nil || len(events) != len(baselineEvents) || newPrimary.wrapCalls.Load() != 0 {
 				t.Fatal("failed recovery called the replacement wrapper or wrote an audit event")
 			}
 		})
@@ -136,7 +140,7 @@ func TestPerformKeyRecoveryPromotesAndAuditsAtomically(t *testing.T) {
 	if err != nil || primary.KeyID != "replacement-key" {
 		t.Fatalf("primary = %#v, %v", primary, err)
 	}
-	events, err = db.ListKeyRecoveryEvents(ctx, 10)
+	events, err = ownerEvents(ctx, db)
 	if err != nil || len(events) != 1 {
 		t.Fatalf("events = %#v, %v", events, err)
 	}

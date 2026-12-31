@@ -531,7 +531,7 @@ func TestPostgresHARemovePasswordDEKWrapping(t *testing.T) {
 		return record
 	}
 	old, current := wrapping("old"), wrapping("current")
-	if err := s.PromoteDEKWrapping(ctx, current.ID, true); err != nil {
+	if err := s.PutDEKWrapping(ctx, current, true, "server-start"); err != nil {
 		t.Fatal(err)
 	}
 	event := KeyRecoveryEvent{ActorID: actor.ID, ActorSPIFFEID: owner}
@@ -550,7 +550,7 @@ func TestPostgresHARemovePasswordDEKWrapping(t *testing.T) {
 		t.Fatalf("password wrapping remains: %v", err)
 	}
 	events, err := s.ListKeyRecoveryEvents(ctx, 10)
-	if err != nil || len(events) != 1 || events[0].NewPrimaryKeyID != "current" {
+	if err != nil || len(events) != 2 || events[0].ActorID != actor.ID || events[0].NewPrimaryKeyID != "current" {
 		t.Fatalf("events = %#v, %v", events, err)
 	}
 	if err := s.ScrubDeletedData(ctx); err != nil {

@@ -248,7 +248,8 @@ func TestFirstKeySetupWithAPasswordPathWriter(t *testing.T) {
 // The first setup stores each configured recovery wrapper.
 func TestFirstKeySetupWithARecoveryWrapper(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	db, err := store.Open(filepath.Join(t.TempDir(), "recovery.db"))
+	path := filepath.Join(t.TempDir(), "recovery.db")
+	db, err := store.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,6 +280,28 @@ func TestFirstKeySetupWithARecoveryWrapper(t *testing.T) {
 	rows, err := db.ListDEKWrappings(context.Background(), true)
 	if err != nil || len(rows) != 2 || rows[0].Provider != "test-kms" || rows[1].Provider != "age-x25519" {
 		t.Fatalf("wrappings = %d, %v", len(rows), err)
+	}
+
+	// With no primary, a start promotes a stored wrapping and records it.
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = raw.Close() }()
+	if _, err := raw.Exec("UPDATE dek_wrappings SET status = 'active'"); err != nil {
+		t.Fatal(err)
+	}
+	key, err := unlockOrSetupWithWrapperSet(command, db, false, encryption, wrappers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key.Wipe()
+	events, err = db.ListKeyRecoveryEvents(context.Background(), 10)
+	if err != nil || len(events) != 3 {
+		t.Fatalf("audit events after the promotion = %d, %v", len(events), err)
+	}
+	if other, err := ownerEvents(context.Background(), db); err != nil || len(other) != 0 {
+		t.Fatalf("a start wrote an event with another actor: %+v, %v", other, err)
 	}
 }
 

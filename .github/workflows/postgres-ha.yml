@@ -8,6 +8,7 @@ on:
       - "internal/keywrap/**"
       - "cmd/backup_recovery_integration_test.go"
       - "cmd/key_recovery*.go"
+      - "cmd/key_wrappers*.go"
       - "scripts/verify-backup-recovery.sh"
       - "Makefile"
       - "go.mod"
@@ -79,3 +80,11 @@ jobs:
         env:
           AGENT_VAULT_TEST_POSTGRES_URL: postgres://agentvault:test-password@127.0.0.1:5432/agentvault?sslmode=disable
         run: go test -race ./internal/store -run '^TestPostgresHA' -count=1
+
+      - name: Verify startup audit events with four replicas
+        env:
+          AGENT_VAULT_TEST_POSTGRES_URL: postgres://agentvault:test-password@127.0.0.1:5432/agentvault?sslmode=disable
+        run: |
+          mkdir -p internal/server/webdist
+          printf '<html><title>ci-stub</title>' > internal/server/webdist/index.html
+          go test -race ./cmd -run '^TestStartEventsReplicas$/^postgres$' -count=1
