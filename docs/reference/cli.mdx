@@ -88,6 +88,12 @@ description: "Complete reference for all Agent Vault CLI commands."
     | `INFISICAL_LDAP_AUTH_PASSWORD` | LDAP bind password. |
     | `AGENT_VAULT_TELEMETRY` | Set to `false` to disable anonymous usage telemetry. No credential values or request payloads are ever included. |
     | `AGENT_VAULT_METRICS_ENABLED` | Set to `true` to serve `GET /metrics` to authenticated callers (default `false`). |
+    | `AGENT_VAULT_CONFIG` | Path of the runtime TOML file (default `/etc/agent-vault/server.toml`, if the file exists). The `--config` flag takes precedence. |
+    | `AGENT_VAULT_RELAY_LISTEN` | Listen address of the workload relay (default `127.0.0.1:14322`). |
+    | `AGENT_VAULT_RELAY_REMOTE` | Address of the Agent Vault proxy that the relay connects to. Overrides `relay.remote_address`. |
+    | `AGENT_VAULT_RELAY_LISTENER_MODE` | `loopback` or `network`. Overrides `relay.listener_mode`. See [Workload relay listener](/self-hosting/runtime-configuration#workload-relay-listener). |
+    | `AGENT_VAULT_RELAY_METRICS_ADDRESS` | Address of the relay metrics listener. Overrides `relay.metrics_address`. |
+    | `AGENT_VAULT_DEV_MODE` | Set to `true` to accept internal and localhost hosts in services and proposals. Do not use it in production, because it removes a safety check. |
   </Accordion>
 
   <Accordion title="agent-vault server stop">
