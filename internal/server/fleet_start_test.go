@@ -364,3 +364,101 @@ func TestFirstRegistrationIsClosedWithFleetLoad(t *testing.T) {
 		})
 	}
 }
+
+// The owner check must not depend on the client that starts it.
+func TestOwnerCheckSurvivesCanceledRequest(t *testing.T) {
+	cases := map[string]struct {
+		path                string
+		owner, managed      bool
+		firstCode, nextCode int
+		message             string
+	}{
+		"status, owner":     {path: "/v1/status", owner: true, firstCode: 200, nextCode: 200},
+		"catalog, owner":    {path: "/v1/service-catalog", owner: true, firstCode: 200, nextCode: 200},
+		"catalog, no owner": {path: "/v1/service-catalog", firstCode: 503, nextCode: 503, message: "No owner account exists. Run 'agent-vault auth register' to create the first account."},
+		"catalog, managed":  {path: "/v1/service-catalog", managed: true, firstCode: 503, nextCode: 503, message: "No owner account exists. " + firstRegistrationClosed},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			db, err := store.OpenStore(store.StoreConfig{SQLitePath: filepath.Join(t.TempDir(), "db.sqlite")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = db.Close() })
+			limit, _ := ratelimit.LoadFromEnv()
+			srv := NewWithRuntime("127.0.0.1:0", db, make([]byte, 32), notify.New(nil), false, "http://127.0.0.1:14321",
+				slog.New(slog.DiscardHandler), RuntimeOptions{AuthMode: "legacy", RateLimit: limit})
+			now := time.Unix(1_000_000, 0)
+			srv.now = func() time.Time { return now }
+			if tc.owner {
+				user, err := db.CreateUser(ctx, "owner@example.com", []byte("h"), []byte("s"), "owner", 1, 1, 1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := db.ActivateUser(ctx, user.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.managed {
+				vault, err := db.GetVault(ctx, store.DefaultVault)
+				if err != nil {
+					t.Fatal(err)
+				}
+				key := store.ManagedResourceKey{Kind: store.ManagedResourceVault, ResourceID: vault.ID}
+				if _, err := db.CompareAndSwapManagedResource(ctx, key, "m", 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			canceled, cancel := context.WithCancel(ctx)
+			cancel()
+			get := func(ctx context.Context, want int) {
+				t.Helper()
+				response := httptest.NewRecorder()
+				srv.httpServer.Handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, tc.path, nil).WithContext(ctx))
+				if response.Code != want || !strings.Contains(response.Body.String(), tc.message) {
+					t.Errorf("%s = %d: %.200s", tc.path, response.Code, response.Body)
+				}
+			}
+			get(canceled, tc.firstCode)
+			now = now.Add(1999 * time.Millisecond)
+			get(ctx, tc.nextCode)
+			status := readStatus(t, srv)
+			if status.Initialized != tc.owner || status.NeedsFirstUser == tc.owner || (status.Closed != "") != tc.managed {
+				t.Errorf("status = %+v", status)
+			}
+		})
+	}
+}
+
+type contextStore struct {
+	Store
+	contexts []context.Context
+}
+
+func (c *contextStore) CountAllOwners(ctx context.Context) (int, error) {
+	c.contexts = append(c.contexts, ctx)
+	return 0, nil
+}
+
+func (c *contextStore) ListManagedResources(ctx context.Context) ([]store.ManagedResource, error) {
+	c.contexts = append(c.contexts, ctx)
+	return nil, nil
+}
+
+// A database that does not answer must not hold the check open.
+func TestOwnerCheckHasADeadline(t *testing.T) {
+	recording := &contextStore{Store: newMockStore()}
+	srv := NewWithRuntime("127.0.0.1:0", recording, make([]byte, 32), notify.New(nil), false, "http://127.0.0.1:14321",
+		slog.New(slog.DiscardHandler), RuntimeOptions{AuthMode: "legacy"})
+	srv.ownerExists(context.Background())
+	latest := time.Now().Add(2 * time.Second)
+	if len(recording.contexts) != 2 {
+		t.Fatalf("store calls = %d, want 2", len(recording.contexts))
+	}
+	for i, ctx := range recording.contexts {
+		if deadline, ok := ctx.Deadline(); !ok || deadline.After(latest) {
+			t.Errorf("call %d: deadline = %v %v, want at most %v", i, deadline, ok, latest)
+		}
+	}
+}
