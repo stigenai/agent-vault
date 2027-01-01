@@ -164,7 +164,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil {
 		// First user: owner created successfully.
-		s.initialized = true
+		s.initialized.Store(true)
 
 		// Auto-login: token + expires_at are returned alongside the
 		// cookie so non-cookie clients (the CLI) can persist the

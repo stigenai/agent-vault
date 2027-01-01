@@ -82,12 +82,14 @@ func healthUnavailable(w http.ResponseWriter, failure string) {
 
 // handleStatus returns the instance initialization status (public, no auth).
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	// One result for all three fields.
+	initialized := s.ownerExists(r.Context())
 	resp := map[string]interface{}{
-		"initialized":      s.initialized,
-		"needs_first_user": !s.initialized,
+		"initialized":      initialized,
+		"needs_first_user": !initialized,
 	}
 	// The web page shows this text in place of a form that the server refuses.
-	if !s.initialized && (s.authMode == "spiffe" || s.firstRegistrationIsClosed()) {
+	if !initialized && (s.authMode == "spiffe" || s.firstRegistrationIsClosed()) {
 		resp["first_registration_closed"] = s.noOwnerMessage()
 	}
 

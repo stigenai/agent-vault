@@ -8,8 +8,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Infisical/agent-vault/internal/fleetconfig"
 	"github.com/Infisical/agent-vault/internal/fleetplan"
@@ -140,20 +144,27 @@ func TestNoOwnerHint(t *testing.T) {
 }
 
 type statusBody struct {
+	Initialized    bool   `json:"initialized"`
 	NeedsFirstUser bool   `json:"needs_first_user"`
 	Closed         string `json:"first_registration_closed"`
 }
 
-func readStatus(t *testing.T, srv *Server) statusBody {
+// getStatus reads the public status and requires HTTP 200.
+func getStatus(t *testing.T, srv *Server) *httptest.ResponseRecorder {
 	t.Helper()
 	response := httptest.NewRecorder()
 	srv.httpServer.Handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/status", nil))
-	var body statusBody
-	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-		t.Fatal(err)
-	}
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", response.Code, response.Body)
+	}
+	return response
+}
+
+func readStatus(t *testing.T, srv *Server) statusBody {
+	t.Helper()
+	var body statusBody
+	if err := json.Unmarshal(getStatus(t, srv).Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
 	}
 	return body
 }
@@ -174,7 +185,8 @@ func TestStatusTellsThatFirstRegistrationIsClosed(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			srv := NewWithRuntime("127.0.0.1:0", newMockStore(), make([]byte, 32), nil, tc.initialized, "http://127.0.0.1:14321",
+			// The shared mock has one owner, so give these rows a count of zero.
+			srv := NewWithRuntime("127.0.0.1:0", &ownerCountStore{Store: newMockStore()}, make([]byte, 32), nil, tc.initialized, "http://127.0.0.1:14321",
 				slog.New(slog.DiscardHandler), RuntimeOptions{AuthMode: tc.mode, CloseFirstRegistration: tc.setting})
 			status := readStatus(t, srv)
 			if status.Closed != tc.want || status.NeedsFirstUser == tc.initialized {
@@ -182,6 +194,153 @@ func TestStatusTellsThatFirstRegistrationIsClosed(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A second replica can make the first owner after this server started.
+func TestStatusRefreshesOwner(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.OpenStore(store.StoreConfig{SQLitePath: filepath.Join(t.TempDir(), "db.sqlite")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	srv := NewWithRuntime("127.0.0.1:0", db, make([]byte, 32), notify.New(nil), false, "http://127.0.0.1:14321",
+		slog.New(slog.DiscardHandler), RuntimeOptions{AuthMode: "legacy", CloseFirstRegistration: true})
+	user, err := db.CreateUser(ctx, "owner@example.com", []byte("h"), []byte("s"), "owner", 1, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ActivateUser(ctx, user.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	response := getStatus(t, srv)
+	var body map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	_, closed := body["first_registration_closed"]
+	if body["initialized"] != true || body["needs_first_user"] != false || closed {
+		t.Fatalf("status = %d: %s", response.Code, response.Body)
+	}
+}
+
+type ownerCountStore struct {
+	Store
+	count int
+	calls atomic.Int32
+	err   error
+}
+
+func (o *ownerCountStore) CountAllOwners(context.Context) (int, error) {
+	o.calls.Add(1)
+	return o.count, o.err
+}
+
+// Status and the protected routes share one throttled owner check.
+func TestStatusOwnerThrottle(t *testing.T) {
+	for name, failure := range map[string]error{"no owner": nil, "count error": errors.New("read failed")} {
+		t.Run(name, func(t *testing.T) {
+			// A count with an error must not count as an owner.
+			counting := &ownerCountStore{Store: newMockStore(), err: failure}
+			if failure != nil {
+				counting.count = 1
+			}
+			limit, _ := ratelimit.LoadFromEnv()
+			srv := NewWithRuntime("127.0.0.1:0", counting, make([]byte, 32), notify.New(nil), false, "http://127.0.0.1:14321",
+				slog.New(slog.DiscardHandler), RuntimeOptions{AuthMode: "legacy", RateLimit: limit, CloseFirstRegistration: true})
+			get := func(path string) *httptest.ResponseRecorder {
+				response := httptest.NewRecorder()
+				srv.httpServer.Handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+				return response
+			}
+			check := func(initialized bool, protected int, calls int32) {
+				t.Helper()
+				var body map[string]any
+				if err := json.Unmarshal(getStatus(t, srv).Body.Bytes(), &body); err != nil {
+					t.Fatal(err)
+				}
+				// The closed notice stays until the replica finds an owner.
+				_, closed := body["first_registration_closed"]
+				if body["initialized"] != initialized || body["needs_first_user"] != !initialized || closed == initialized {
+					t.Fatalf("status = %v, want initialized %v", body, initialized)
+				}
+				response := get("/v1/auth/me")
+				if response.Code != protected || (protected == http.StatusServiceUnavailable) != strings.Contains(response.Body.String(), "not_initialized") {
+					t.Fatalf("protected = %d: %s", response.Code, response.Body)
+				}
+				if got := counting.calls.Load(); got != calls {
+					t.Fatalf("CountAllOwners calls = %d, want %d", got, calls)
+				}
+			}
+			// A fixed clock makes the age of the last check exact. It is far from
+			// the real time, so a check that ignores it fails.
+			now := time.Unix(1_000_000, 0)
+			srv.now = func() time.Time { return now }
+			check(false, http.StatusServiceUnavailable, 1)
+			counting.count, counting.err = 1, nil
+			check(false, http.StatusServiceUnavailable, 1)
+			// Only the clock moves, so the age comes from the time the server saved.
+			now = now.Add(1999 * time.Millisecond)
+			check(false, http.StatusServiceUnavailable, 1)
+			now = now.Add(time.Millisecond)
+			// The owner now exists, so authentication refuses the request.
+			check(true, http.StatusUnauthorized, 2)
+			now = now.Add(2000 * time.Millisecond)
+			check(true, http.StatusUnauthorized, 2)
+		})
+	}
+
+	// Only one of the requests that arrive together can claim the interval.
+	// A lost claim is a race, so one round is not enough to find it.
+	t.Run("concurrent requests", func(t *testing.T) {
+		counting := &ownerCountStore{Store: newMockStore()}
+		srv := NewWithRuntime("127.0.0.1:0", counting, make([]byte, 32), notify.New(nil), false, "http://127.0.0.1:14321",
+			slog.New(slog.DiscardHandler), RuntimeOptions{AuthMode: "legacy"})
+		for round := int32(1); round <= 5000; round++ {
+			srv.lastInitCheck.Store(0)
+			var ready atomic.Int32
+			var done sync.WaitGroup
+			for range 4 {
+				done.Go(func() {
+					// Spin, so that the requests start at the same time.
+					for ready.Add(1); ready.Load() < 4; {
+						runtime.Gosched()
+					}
+					srv.ownerExists(context.Background())
+				})
+			}
+			done.Wait()
+			if got := counting.calls.Load(); got != round {
+				t.Fatalf("CountAllOwners calls = %d after %d intervals", got, round)
+			}
+		}
+	})
+
+	t.Run("local registration", func(t *testing.T) {
+		// The count stays at zero, so only the registration can set the flag.
+		limit, _ := ratelimit.LoadFromEnv()
+		srv := NewWithRuntime("127.0.0.1:0", &ownerCountStore{Store: newMockStore()}, make([]byte, 32), notify.New(nil), false,
+			"http://127.0.0.1:14321", slog.New(slog.DiscardHandler), RuntimeOptions{AuthMode: "legacy", RateLimit: limit})
+		response := httptest.NewRecorder()
+		srv.httpServer.Handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/v1/auth/register",
+			strings.NewReader(`{"email":"first@example.com","password":"long-enough-password"}`)))
+		if response.Code != http.StatusCreated {
+			t.Fatalf("register = %d: %s", response.Code, response.Body)
+		}
+		if status := readStatus(t, srv); !status.Initialized {
+			t.Fatalf("status = %+v", status)
+		}
+	})
+
+	t.Run("initialized at start", func(t *testing.T) {
+		counting := &ownerCountStore{Store: newMockStore()}
+		srv := NewWithRuntime("127.0.0.1:0", counting, make([]byte, 32), notify.New(nil), true, "http://127.0.0.1:14321",
+			slog.New(slog.DiscardHandler), RuntimeOptions{AuthMode: "legacy"})
+		if status := readStatus(t, srv); !status.Initialized || counting.calls.Load() != 0 {
+			t.Fatalf("status = %+v, calls = %d", status, counting.calls.Load())
+		}
+	})
 }
 
 // With the fleet file load, no person claims the instance over HTTP.
