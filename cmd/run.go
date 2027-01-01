@@ -304,7 +304,9 @@ func stopWorkloadRelay(shutdown func(context.Context) error, serveDone <-chan er
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = shutdown(ctx)
-	<-serveDone
+	// The child exit status is the result of the command, so drop the Serve error.
+	serveErr := <-serveDone
+	_ = serveErr
 }
 
 func runWorkloadChild(ctx context.Context, binary string, args, env []string) error {
