@@ -287,12 +287,7 @@ func runWithWorkloadRelay(cmd *cobra.Command, args []string, address string) err
 	}
 	serveDone := make(chan error, 1)
 	go func() { serveDone <- r.Serve(listener) }()
-	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = r.Shutdown(ctx)
-		<-serveDone
-	}()
+	defer stopWorkloadRelay(r.Shutdown, serveDone)
 
 	env, err := workloadRelayEnv(os.Environ(), address, listener.Addr().String(), "")
 	if err != nil {
@@ -303,6 +298,15 @@ func runWithWorkloadRelay(cmd *cobra.Command, args []string, address string) err
 		return fmt.Errorf("command not found: %s", args[0])
 	}
 	return runWorkloadChild(cmd.Context(), binary, args[1:], env)
+}
+
+func stopWorkloadRelay(shutdown func(context.Context) error, serveDone <-chan error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = shutdown(ctx)
+	// The child exit status is the result of the command, so drop the Serve error.
+	serveErr := <-serveDone
+	_ = serveErr
 }
 
 func runWorkloadChild(ctx context.Context, binary string, args, env []string) error {

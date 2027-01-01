@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -59,6 +60,53 @@ func TestWorkloadRelayEnvExposesOnlyProxyAndCASettings(t *testing.T) {
 	data, err := os.ReadFile(caPath)
 	if err != nil || string(data) != "test-ca" {
 		t.Fatalf("CA file = %q, %v", data, err)
+	}
+}
+
+func TestWorkloadRelayShutdown(t *testing.T) {
+	serveResults := map[string]error{"normal close": nil, "serve error": errors.New("accept failed")}
+	childResults := map[string]error{"child success": nil, "child exit 23": &ExitCodeError{Code: 23}}
+	for serveName, serveErr := range serveResults {
+		for childName, childErr := range childResults {
+			t.Run(serveName+"/"+childName, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					calls := 0
+					shutdown := func(ctx context.Context) error {
+						calls++
+						if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) != 5*time.Second {
+							t.Errorf("shutdown deadline = %v, %v, want 5s from now", deadline, ok)
+						}
+						return nil
+					}
+					serveDone := make(chan error, 1)
+					result := make(chan error, 1)
+					go func() {
+						result <- func() error {
+							defer stopWorkloadRelay(shutdown, serveDone)
+							return childErr
+						}()
+					}()
+
+					synctest.Wait()
+					if calls != 1 {
+						t.Fatalf("shutdown calls = %d, want 1", calls)
+					}
+					if len(result) != 0 {
+						t.Fatal("cleanup returned before Serve did")
+					}
+					serveDone <- serveErr
+					if got := <-result; got != childErr {
+						t.Fatalf("result = %v, want %v", got, childErr)
+					}
+					if calls != 1 {
+						t.Fatalf("shutdown calls = %d after return, want 1", calls)
+					}
+					if len(serveDone) != 0 {
+						t.Fatal("cleanup did not receive the Serve result")
+					}
+				})
+			})
+		}
 	}
 }
 
