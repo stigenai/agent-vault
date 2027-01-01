@@ -1184,6 +1184,9 @@ func (s *Server) ownerExists(ctx context.Context) bool {
 	if now-last < 2000 || !s.lastInitCheck.CompareAndSwap(last, now) {
 		return false
 	}
+	// A client that closes its connection must not stop the check.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
 	if count, err := s.store.CountAllOwners(ctx); err == nil && count > 0 {
 		s.initialized.Store(true)
 		return true
