@@ -98,6 +98,12 @@ func TestWorkloadRelayShutdown(t *testing.T) {
 					if got := <-result; got != childErr {
 						t.Fatalf("result = %v, want %v", got, childErr)
 					}
+					if calls != 1 {
+						t.Fatalf("shutdown calls = %d after return, want 1", calls)
+					}
+					if len(serveDone) != 0 {
+						t.Fatal("cleanup did not receive the Serve result")
+					}
 				})
 			})
 		}
